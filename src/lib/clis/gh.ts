@@ -73,6 +73,8 @@ export async function readStatuses(
 	return states;
 }
 
+export type PullRequest = { number: number; base: string };
+
 /** The open PR whose head is `branch`, if any. */
 export async function findPullRequest(
 	repo: GitHubRepo,
@@ -85,6 +87,44 @@ export async function findPullRequest(
 		".[0].number // empty",
 	]);
 	return out ? Number(out) : undefined;
+}
+
+function parsePullRequest(data: unknown, context: string): PullRequest {
+	const pr = data as { number?: unknown; base?: { ref?: unknown } } | null;
+	if (
+		typeof pr?.number === "number" &&
+		Number.isSafeInteger(pr.number) &&
+		pr.number >= 1 &&
+		typeof pr?.base?.ref === "string" &&
+		pr.base.ref
+	)
+		return { number: pr.number, base: pr.base.ref };
+	throw new Error(`unexpected GitHub response for ${context}`);
+}
+
+/** Open PRs whose head is `branch`, with their base branches. */
+export async function findOpenPullRequests(
+	repo: GitHubRepo,
+	branch: string,
+): Promise<PullRequest[]> {
+	const prs: unknown = JSON.parse(
+		await gh([
+			"api",
+			`repos/${repo.owner}/${repo.name}/pulls?head=${repo.owner}:${branch}&state=open`,
+		]),
+	);
+	if (!Array.isArray(prs))
+		throw new Error("unexpected GitHub response when listing pull requests");
+	return prs.map((pr) => parsePullRequest(pr, "open pull requests"));
+}
+
+/** Reads a single PR's number and base branch. */
+export async function readPullRequest(
+	repo: GitHubRepo,
+	pr: number,
+): Promise<PullRequest> {
+	const out = await gh(["api", `repos/${repo.owner}/${repo.name}/pulls/${pr}`]);
+	return parsePullRequest(JSON.parse(out), `PR #${pr}`);
 }
 
 export async function uploadPngAttachments(

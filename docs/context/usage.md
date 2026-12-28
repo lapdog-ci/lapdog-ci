@@ -454,9 +454,11 @@ Exit codes:
 
 ## Storybook screenshots
 
-Run `lapdog-ci screens` on a pushed PR branch to compare committed revisions and publish PNGs to GitHub. When signed in, Lapdog also uploads the report and screenshots to your personal workspace and links the interactive comparison in the comment. Only you can open that view. Screenshots expire after 30 days. Images over 10 MB are skipped for cloud upload. Cloud upload failures leave GitHub publishing enabled.
+Run `lapdog-ci screens` on a pushed PR branch to compare committed revisions and publish PNGs to GitHub. By default, it compares against the merge base with the pull request's base branch (from `--pr` or the open PR for the current branch) and prints which branch it chose. If open PRs from the branch target different bases, or the PR lookup fails, it stops and asks for `--pr` or `--base`. Pass `--base <ref>` to compare against another revision.
 
-Use `--no-upload` to publish only to GitHub. Use `--dry-run` to write a local report without fetching or publishing. The default dry-run base uses the local `origin/main` tracking ref. Pass `--base <ref>` to choose another revision.
+When signed in, Lapdog also uploads the report and screenshots to your personal workspace and links the interactive comparison in the comment. Only you can open that view. Screenshots expire after 30 days. Images over 10 MB are skipped for cloud upload. Cloud upload failures leave GitHub publishing enabled.
+
+Use `--no-upload` to publish only to GitHub. Use `--dry-run` to write a local report offline without fetching or publishing; it compares with the local default branch tracking ref (such as `origin/main`) unless `--base <ref>` is given.
 
 ---
 
