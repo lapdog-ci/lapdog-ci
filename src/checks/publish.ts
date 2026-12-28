@@ -13,6 +13,7 @@ type PublishOptions = {
 	results: Result[];
 	announceFailures: number;
 	info: Awaited<ReturnType<typeof preflight>>;
+	tree: string;
 	state: RunState;
 	store: Awaited<ReturnType<CommandPorts["createCLIStore"]>>;
 	noUpload?: boolean;
@@ -24,6 +25,7 @@ export async function publishChecks({
 	results,
 	announceFailures,
 	info,
+	tree,
 	state,
 	store,
 	noUpload,
@@ -37,6 +39,7 @@ export async function publishChecks({
 	);
 	const checkWritePayload = {
 		sha: info.sha,
+		tree,
 		branch: info.branch,
 		checks: result.checks,
 		logs: result.logs.map((entry) => ({
@@ -50,6 +53,9 @@ export async function publishChecks({
 				}
 			: undefined,
 	};
+	const hasStorePayload =
+		checkWritePayload.checks.length > 0 ||
+		checkWritePayload.notRun !== undefined;
 	let exitCode = result.exitCode;
 	printCheckResults(
 		result.results,
@@ -59,9 +65,10 @@ export async function publishChecks({
 		ports.print,
 	);
 	if (result.message === undefined) {
-		const posts = result.checks.map(({ name, outcome }) =>
+		const runPosts = result.checks.map(({ name, outcome }) =>
 			checkStatus(name, outcome),
 		);
+		const posts = [...runPosts, ...result.carriedOverPosts];
 		const reports = await Promise.all(
 			posts.map((post) => postFinal(state, post)),
 		);
@@ -82,38 +89,40 @@ export async function publishChecks({
 			printSummary();
 		} else {
 			// Previews come before the totals line, and still print if the write fails.
-			const written = await store
-				.writeChecks({
-					...checkWritePayload,
-					repo,
-					noUpload,
-				})
-				.catch(async (writeError) => {
-					await printFailurePreviews(
-						result.results,
-						store,
-						info.sha,
-						ports.print,
-					);
-					printSummary();
-					throw writeError;
-				});
+			const written = hasStorePayload
+				? await store
+						.writeChecks({
+							...checkWritePayload,
+							repo,
+							noUpload,
+						})
+						.catch(async (writeError) => {
+							await printFailurePreviews(
+								result.results,
+								store,
+								info.sha,
+								ports.print,
+							);
+							printSummary();
+							throw writeError;
+						})
+				: undefined;
 			await printFailurePreviews(
 				result.results,
 				store,
 				info.sha,
 				ports.print,
-				written.localPaths,
+				written?.localPaths,
 			);
 			printSummary();
-			if (written.uploadError)
+			if (written?.uploadError)
 				ports.log(
 					`warning: results not uploaded (${written.uploadError}); they are only on this machine, and later commands use the Lapdog Cloud result if there is one`,
 				);
 			if (state.stop.signal.aborted) return exitCode;
-			if (written.url) {
+			if (written?.url) {
 				await Promise.all(
-					posts.map((post) =>
+					runPosts.map((post) =>
 						state.post({ ...post, targetUrl: written.url }, info.sha),
 					),
 				);
@@ -122,6 +131,7 @@ export async function publishChecks({
 			try {
 				const comment = await ports.postPrComment(repo, info.branch, info.sha, {
 					store,
+					extraChecks: result.carriedOverPosts,
 				});
 				if (comment) {
 					ports.print(`updated the lapdog comment on ${repo}#${comment.pr}`);
@@ -137,10 +147,12 @@ export async function publishChecks({
 			}
 		}
 	} else {
-		await store.writeChecks({
-			...checkWritePayload,
-			noUpload: true,
-		});
+		if (hasStorePayload) {
+			await store.writeChecks({
+				...checkWritePayload,
+				noUpload: true,
+			});
+		}
 		state.phase = "done";
 		await printFailurePreviews(result.results, store, info.sha, ports.print);
 		ports.print(result.message);

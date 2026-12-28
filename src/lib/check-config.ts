@@ -244,6 +244,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function parseChecksYaml(
+	text: string,
+): { checks: Check[]; jobs?: number } | undefined {
+	let doc: unknown;
+	try {
+		doc = YAML.parse(text);
+	} catch {
+		return undefined;
+	}
+	if (isRecord(doc) && isRecord(doc.checks)) return undefined;
+	const parsed = ConfigSchema.safeParse(doc);
+	return parsed.success ? parsed.data : undefined;
+}
+
 export async function loadChecks(cwd = process.cwd()): Promise<{
 	checks: Check[];
 	jobs?: number;

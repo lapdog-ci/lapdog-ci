@@ -58,7 +58,7 @@ Each run has an `id`, a nullable `branch` (null for detached HEAD) and a `create
 
 | Table          | Local columns and meaning                                                                                                                                                                                                                                            |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check_run`    | `sha` identifies the commit. Optional `not_run` JSON contains `workflowFile` and `entries` with `job` and `reason`. The latest entries per workflow replace earlier ones, including an empty list.                                                                   |
+| `check_run`    | `sha` identifies the commit and `tree` its Git tree hash. Optional `not_run` JSON contains `workflowFile` and `entries` with `job` and `reason`. The latest entries per workflow replace earlier ones, including an empty list.                                      |
 | `check_result` | `run_id` references the Check run. Each `name` has a structured JSON `outcome` and an optional `log_artifact_id`. Reruns retain earlier results.                                                                                                                     |
 | `command_run`  | The 10-hex-digit `id` identifies a command on `sha`. Replay uses `name`, JSON argument array `argv` and repository-relative `cwd`. Results include `outcome` (passed, failed or timed-out), `exit_code`, `duration_ms`, `started_at` and optional `log_artifact_id`. |
 | `screen_run`   | `base_sha` and `head_sha` identify the comparison. `note` and `storybook_config` describe the report.                                                                                                                                                                |
@@ -132,7 +132,7 @@ checks:
 
 A Check that exceeds its timeout is killed and fails; its line shows `timeout` in place of an exit code. A top-level `jobs` caps how many Checks run at once; `--jobs` overrides it, and without either every ready Check runs at once.
 
-`run_if_changed` is an optional non-empty list of GitHub Actions-style path globs. The Check runs only when a changed file matches; patterns beginning with `!` exclude paths after inclusions. Globs match dotfiles, such as `.github/**`. A path-skipped Check prints `skipped  no matching changes` and posts a successful status with that description. Changes are computed from the merge base with `origin/<default-branch>` without fetching; if no merge base exists, every Check runs.
+`run_if_changed` is an optional non-empty list of GitHub Actions-style path globs. A Check with `run_if_changed` runs unless it already passed on an earlier commit (within the last 50 commits) and no matching file changed since, and its entry in `lapdog.yml` (and those of its dependencies) are unchanged. Patterns beginning with `!` exclude paths after inclusions, and globs match dotfiles such as `.github/**`. When reused from an earlier commit, it prints `reused  passed on <sha>, no matching changes since` and posts a `success` status with `passed on <sha>; no matching changes since`. Leave `run_if_changed` off end-to-end tests, or list the application code they depend on too: Lapdog cannot tell when an unlisted file breaks a Check.
 
 `copy` is an optional folder path, relative to the repository root. Before the command starts, lapdog extracts that folder as committed at the tested commit (`git archive <sha>:<path>`) into a fresh temporary directory and runs the command there. The copy holds only the folder's committed files: no ignored files such as `node_modules` or build output, and nothing from the rest of the repository, so the Check proves the folder works on its own. When the Check passes, the copy is deleted. When it fails or times out, the copy is kept and the last line of its log reads `lapdog: copy of <path> kept in <dir>`. A path that doesn't exist at the commit, or names a file, fails the Check without running its command. Absolute paths and `..` are rejected as invalid configuration.
 
@@ -157,7 +157,7 @@ error: lapdog.yml: checks must be a list; see usage.md for the list form
 
 ## Output
 
-- **stdout:** one line per Check — passed, failed, skipped, or blocked — a preview of each failed Check's output, and a totals line. The line shapes are stable: new fields may be added, and existing ones are never renamed or removed.
+- **stdout:** one line per Check — passed, failed, reused, or blocked — a preview of each failed Check's output, and a totals line. The line shapes are stable: new fields may be added, and existing ones are never renamed or removed.
 - **stderr:** progress (`pushing…`, `running unit…`) and errors.
 - **Logs:** every Check's full output is saved to `.git/lapdog/attachments/checks/<id>/<check>.log` and is never committed. When logged in (`lapdog-ci auth login`), `lapdog-ci checks` also uploads the Run and its logs (kept for 30 days, up to 10 MB per log) unless `--no-upload` is passed.
 
@@ -238,7 +238,7 @@ Reviewers see only pass/fail.
 
 Besides one status per Check, `lapdog-ci checks` posts a `lapdog` status for the commit:
 
-- `success`: there is at least one Check and every configured one passed or was path-skipped.
+- `success`: there is at least one Check and every configured one passed (or reused an earlier pass).
 - `failure`: a Check failed, timed out or was blocked.
 - `pending`: a Run is in progress, or a Check has no result on this commit (for example after `--only`).
 
@@ -292,7 +292,7 @@ posted 4 Commit Statuses to 8d41e07; all 4 Checks passed
 
 Signed out, `checks` and `run` look for earlier results in the Local Store on this machine. Signed in, they use your Workspace’s Cloud Store, and the Local Store for any result the Cloud Store lacks, such as one kept local by `--no-upload`, a failed upload or a private repo without the GitHub App. Those are marked `only on this machine`. When both Stores have a result, the Cloud Store’s wins, even if the local one is newer. If the Cloud Store cannot be read, lapdog warns and uses the Local Store.
 
-Lapdog reuses the latest passing, failed, timed-out, or path-skipped result for each `lapdog/<check>` context on this commit. A blocked result is reusable while all named dependencies are still failed or blocked and none is scheduled to run. Pending and interrupted Checks and Checks with runner errors run again.
+Lapdog looks across the last 50 commits by Git tree hash and takes the first finished result in the Store for each Check. On the same commit, it reuses the latest passing, failed, or timed-out result (and a blocked result while all named dependencies still fail on this commit and none is scheduled to run) without posting statuses or updating the PR comment. On a new commit, only passes carry over: a pass on the same tree (such as a squash merge of an up-to-date PR, an amend, or a cherry-pick) is reused directly, and a pass on an earlier tree is reused when the Check has `run_if_changed`, no matching file changed since, and the Check and its dependencies are unchanged in `lapdog.yml`. A Check without `run_if_changed` watches every file, so any tree change runs it. Pending and interrupted Checks and Checks with runner errors run again.
 
 ```console
 $ lapdog-ci checks
@@ -302,9 +302,9 @@ build  blocked  depends on unit, reused
 0 Checks run on a41e0d7; 1 failed, 1 blocked. --force runs them again
 ```
 
-A reused failure still exits 1. Lapdog previews the stored log when available. If every result is reused, lapdog leaves Commit Statuses and the PR comment alone.
+A reused failure still exits 1. Lapdog previews the stored log when available. If every result is reused from this same commit, lapdog leaves Commit Statuses and the PR comment alone. Results reused from an earlier commit post a `success` Commit Status (`passed on <sha>; same tree` or `passed on <sha>; no matching changes since`) without writing a new row to the Store.
 
-Use `--force` to rerun selected Checks. Path filters still apply.
+Use `--force` to rerun all selected Checks.
 
 ---
 
@@ -384,7 +384,7 @@ No PR is needed. Commit Statuses attach to the commit and appear once a PR is op
 
 | Code  | Meaning                                                                              |
 | ----- | ------------------------------------------------------------------------------------ |
-| `0`   | Every Check passed, was path-skipped, or was not run.                                |
+| `0`   | Every Check passed or was not run.                                                   |
 | `1`   | A Check failed or was blocked, or the Run could not start. The output says which.    |
 | `2`   | Unknown option or extra argument. Nothing ran.                                       |
 | `130` | Interrupted (SIGINT/SIGTERM/SIGHUP); unfinished Checks posted `error`/`interrupted`. |
@@ -403,15 +403,15 @@ per Check to the pushed commit on GitHub.
 Each Check posts pending ("running…") while it runs, then its final state.
 A Check with depends_on starts once its dependencies have passed; one whose
 dependency failed is blocked and reports what it depends on. A Check with
-run_if_changed runs only when changed files match its GitHub Actions-style globs;
-use ! patterns for exclusions. Prints one line
+run_if_changed reuses an earlier passing result when no matching file changed
+since; use ! patterns for exclusions. Prints one line
 per Check in config order; logs go to .git/lapdog/attachments/checks/<id>/.
 
 Options:
   --from-workflow <path>  run jobs from a GitHub Actions workflow file
                           through act instead of lapdog.yml
-  --force                 run every Check, even ones with results on this
-                          commit (default: reuse them; path filters still apply)
+  --force                 run every Check, even ones with earlier results
+                          (default: reuse them)
   --only <names>          run only the named Checks plus what they depend on,
                           comma-separated; the rest keep their Commit Statuses
                           from earlier Runs
@@ -436,7 +436,7 @@ Examples:
   lapdog-ci checks --no-lock                                don't wait for another Run to finish
 
 Exit codes:
-  0    every Check passed, was path-skipped, or was not run
+  0    every Check passed or was not run
   1    a Check failed or was blocked, or the Run could not start
   2    unknown option or argument
   130  interrupted (Ctrl-C, SIGTERM, or SIGHUP): running Checks are killed and the

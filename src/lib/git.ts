@@ -8,20 +8,6 @@ export async function resolveGitDir(cwd = process.cwd()): Promise<string> {
 	return git.resolveGitDir(cwd);
 }
 
-// Uses the merge base found by preflight's default-branch remote, without
-// fetching. A missing merge base means the caller must run every Check.
-export async function changedFiles(
-	defaultBranch: string,
-	cwd = process.cwd(),
-): Promise<string[] | undefined> {
-	try {
-		const base = await git.mergeBaseWithOrigin(defaultBranch, cwd);
-		return await git.diffNames(base, cwd);
-	} catch {
-		return undefined;
-	}
-}
-
 export async function repoSlug(cwd = process.cwd()): Promise<string> {
 	return formatRepo(await readGitHubRepo(cwd));
 }

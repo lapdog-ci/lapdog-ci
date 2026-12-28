@@ -27,6 +27,7 @@ function mockStore() {
 		listRuns: vi.fn<Store["listRuns"]>(),
 		writeRun: vi.fn<Store["writeRun"]>(),
 		listChecks: vi.fn<Store["listChecks"]>(),
+		latestChecksByTrees: vi.fn<Store["latestChecksByTrees"]>(),
 		writeChecks: vi.fn<Store["writeChecks"]>(),
 		readScreens: vi.fn<Store["readScreens"]>(),
 		writeScreens: vi.fn<Store["writeScreens"]>(),
@@ -441,5 +442,69 @@ describe("CLIStore", () => {
 				}),
 			}),
 		).rejects.toMatchObject({ code: "partial_upload" });
+	});
+
+	it("latestChecksByTrees merges cloud and local by tree rank, preferring cloud on ties", async () => {
+		const tree0 = "1".repeat(40);
+		const tree1 = "2".repeat(40);
+		const { store, local, cloud } = realLocal({ loggedIn: true });
+		await local.writeChecks({
+			sha,
+			tree: tree0,
+			checks: [
+				{
+					name: "local-closer",
+					outcome: { status: "passed", durationMs: 100 },
+				},
+				{
+					name: "same-tree",
+					outcome: { status: "failed", durationMs: 100, exitCode: 1 },
+				},
+			],
+			logs: [],
+		});
+		cloud.latestChecksByTrees.mockResolvedValue([
+			{
+				name: "local-closer",
+				sha: baseSha,
+				tree: tree1,
+				outcome: { status: "passed", durationMs: 500 },
+			},
+			{
+				name: "same-tree",
+				sha,
+				tree: tree0,
+				outcome: { status: "passed", durationMs: 500 },
+				uploader: "sam",
+			},
+			{
+				name: "cloud-only",
+				sha: baseSha,
+				tree: tree1,
+				outcome: { status: "passed", durationMs: 500 },
+				uploader: "sam",
+			},
+		]);
+
+		const results = await store.latestChecksByTrees([tree0, tree1]);
+		expect(results).toEqual([
+			expect.objectContaining({
+				name: "cloud-only",
+				tree: tree1,
+				uploader: "sam",
+			}),
+			expect.objectContaining({
+				name: "local-closer",
+				tree: tree0,
+				localOnly: true,
+			}),
+			expect.objectContaining({
+				name: "same-tree",
+				tree: tree0,
+				outcome: { status: "passed", durationMs: 500 },
+				uploader: "sam",
+			}),
+		]);
+		expect(results[2]?.localOnly).toBeUndefined();
 	});
 });

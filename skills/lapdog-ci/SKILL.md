@@ -58,13 +58,15 @@ checks:
   - name: unit
     command: pnpm test
     depends_on: [lint] # optional; runs only after lint passes
-    run_if_changed: ["src/**"] # optional; runs only when a matching file changed
+    run_if_changed: ["src/**"] # optional; reuses an earlier pass when no matching file changed since
   - name: example
     command: pnpm install --frozen-lockfile && pnpm test
     copy: examples/app # optional; runs in a fresh copy of only this folder's committed files
 ```
 
 A `copy` Check runs outside the worktree; reach the repository's scripts through `$LAPDOG_ROOT`.
+
+Leave `run_if_changed` off end-to-end tests, or list the application code they depend on too: Lapdog reuses an earlier pass when no matching file changed, and cannot detect a breakage from an unlisted file.
 
 An invalid file exits 1 with one line per problem, each naming the fix.
 

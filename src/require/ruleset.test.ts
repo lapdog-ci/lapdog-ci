@@ -10,11 +10,11 @@ describe("gateStatus", () => {
 	test.each<[string, string[], [string, CheckOutcome][], string]>([
 		["no Checks", [], [], "failure"],
 		[
-			"all passed or skipped",
+			"all passed",
 			["a", "b"],
 			[
 				["a", passed],
-				["b", { status: "path-skipped" }],
+				["b", passed],
 			],
 			"success",
 		],

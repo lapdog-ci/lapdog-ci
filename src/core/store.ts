@@ -24,6 +24,11 @@ export type StoredCheck = CheckRecord & {
 	localOnly?: boolean;
 };
 
+export type TreeCheckResult = StoredCheck & {
+	sha: string;
+	tree: string;
+};
+
 export type ScreenStoryImage = {
 	githubUrl?: string;
 	variant: Variant;
@@ -119,6 +124,7 @@ export type WriteRunResult = {
 
 export type WriteChecksInput = {
 	sha: string;
+	tree?: string;
 	repo?: string;
 	branch?: string;
 	checks: CheckRecord[];
@@ -169,6 +175,7 @@ export interface Store {
 	listChecks(
 		commit: string,
 	): Promise<{ checks: StoredCheck[]; notRun: StoredNotRun[] }>;
+	latestChecksByTrees(trees: readonly string[]): Promise<TreeCheckResult[]>;
 	writeChecks(input: WriteChecksInput): Promise<WriteChecksResult>;
 
 	readScreens(commit: string): Promise<StoredScreens | undefined>;

@@ -112,6 +112,7 @@ export interface UploadLogInput {
 export interface UploadChecksParams {
 	repo: string;
 	sha: string;
+	tree?: string;
 	branch: string;
 	checks: CheckRecord[];
 	logs: UploadLogInput[];
@@ -166,6 +167,7 @@ export async function uploadChecks(
 						client.checks.create({
 							repo: params.repo,
 							sha: params.sha,
+							...(params.tree ? { tree: params.tree } : {}),
 							branch: params.branch,
 							checks,
 							...(params.notRun ? { notRun: params.notRun } : {}),

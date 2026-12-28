@@ -11,6 +11,7 @@ import {
 	type StoredLog,
 	type StoredRun,
 	type StoredScreens,
+	type TreeCheckResult,
 	type WriteChecksInput,
 	type WriteChecksResult,
 	type WriteRunInput,
@@ -219,6 +220,37 @@ export class CLIStore implements Store {
 	): Promise<{ checks: StoredCheck[]; notRun: StoredNotRun[] }> {
 		const { checks, notRun } = await this.readCommit(commit);
 		return { checks, notRun };
+	}
+
+	async latestChecksByTrees(
+		trees: readonly string[],
+	): Promise<TreeCheckResult[]> {
+		if (trees.length === 0) return [];
+		if (!(await this.isLoggedIn()))
+			return await this.local.latestChecksByTrees(trees);
+		const [local, cloud] = await Promise.all([
+			this.local.latestChecksByTrees(trees),
+			this.cloud.latestChecksByTrees(trees).catch((error) => {
+				if (!this.warnedCloudRead)
+					this.stderr(
+						`warning: could not read Lapdog Cloud (${describeError(error)}); using the results on this machine`,
+					);
+				this.warnedCloudRead = true;
+				return undefined;
+			}),
+		]);
+		if (!cloud) return local;
+		const merged = new Map(cloud.map((entry) => [entry.name, entry]));
+		for (const entry of local) {
+			const existing = merged.get(entry.name);
+			if (
+				!existing ||
+				trees.indexOf(entry.tree) < trees.indexOf(existing.tree)
+			) {
+				merged.set(entry.name, { ...entry, localOnly: true });
+			}
+		}
+		return [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
 	}
 
 	async readLog(target: LogTarget): Promise<StoredLog | undefined> {

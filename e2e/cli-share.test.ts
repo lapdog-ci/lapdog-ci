@@ -33,33 +33,46 @@ describe("lapdog CLI contract: share and cloud uploads", () => {
 		let anonymousRequests = 0;
 		let anonymousAuth: string | undefined;
 
+		const headTree = git(["rev-parse", "HEAD^{tree}"], repo.dir);
 		const server = createServer((req, res) => {
-			if (req.method !== "GET") writes++;
+			const url = req.url ?? "";
+			if (req.method !== "GET" && url !== "/api/v1/checks/latest-by-trees")
+				writes++;
 			const chunks: Buffer[] = [];
 			req.on("data", (chunk: Buffer) => chunks.push(chunk));
 			req.on("end", () => {
 				const body = Buffer.concat(chunks).toString("utf8");
-				const url = req.url ?? "";
 				const port = (server.address() as AddressInfo).port;
 				const baseUrl = `http://127.0.0.1:${port}`;
-				if (
-					req.method === "GET" &&
-					url.startsWith(`/api/v1/commits/${repo.sha}`)
-				) {
+				if (req.method === "POST" && url === "/api/v1/checks/latest-by-trees") {
 					commitReads++;
 					const checks =
 						commitReads === 1
 							? []
 							: ["lint", "unit"].map((name) => ({
 									name,
+									sha: repo.sha,
+									tree: headTree,
 									outcome: { status: "passed", durationMs: 8000 },
 									createdAt: "2026-12-01T00:00:00.000Z",
 									uploader: "sam",
-									log: { status: "missing" },
 								}));
 					res.writeHead(200, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ checks }));
+					return;
+				}
+				if (
+					req.method === "GET" &&
+					url.startsWith(`/api/v1/commits/${repo.sha}`)
+				) {
+					res.writeHead(200, { "Content-Type": "application/json" });
 					res.end(
-						JSON.stringify({ checks, notRun: [], runs: [], screens: null }),
+						JSON.stringify({
+							checks: [],
+							notRun: [],
+							runs: [],
+							screens: null,
+						}),
 					);
 					return;
 				}

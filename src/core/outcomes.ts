@@ -21,7 +21,6 @@ export const CheckOutcomeSchema = z.discriminatedUnion("status", [
 		status: z.literal("blocked"),
 		blockedOn: z.array(z.string()).min(1),
 	}),
-	z.object({ status: z.literal("path-skipped") }),
 	z.object({
 		status: z.literal("error"),
 		durationMs: DurationSchema,
@@ -33,7 +32,7 @@ export type CheckOutcome = z.infer<typeof CheckOutcomeSchema>;
 export type RunOutcome = z.infer<typeof RunOutcomeSchema>;
 
 export function checkFailed({ status }: CheckOutcome): boolean {
-	return status !== "passed" && status !== "path-skipped";
+	return status !== "passed";
 }
 
 export function checkCompleted(outcome: CheckOutcome): boolean {
@@ -53,8 +52,6 @@ export function describeCheck(outcome: CheckOutcome): string {
 			return `timed out in ${Math.round(outcome.durationMs / 1000)}s`;
 		case "blocked":
 			return `not run; depends on ${outcome.blockedOn.join(", ")}`;
-		case "path-skipped":
-			return "no matching changes";
 		case "error":
 			return outcome.reason;
 	}
@@ -77,11 +74,54 @@ export function outcomeLabel(
 	status: CheckOutcome["status"] | RunOutcome,
 ): string {
 	switch (status) {
-		case "path-skipped":
-			return "skipped";
 		case "timed-out":
 			return "timed out";
 		default:
 			return status;
 	}
+}
+
+/**
+ * Picks one finished result per Check name: the tree earliest in `trees`,
+ * then the newest Run (`createdAt`), breaking ties by `rowid`.
+ */
+export function pickLatestChecksByTrees<
+	R extends {
+		sha: string;
+		tree: string | null;
+		createdAt: Date;
+		rowid: number;
+		name: string;
+		outcome: CheckOutcome;
+	},
+>(trees: readonly string[], rows: readonly R[]): R[] {
+	const treeRank = new Map<string, number>();
+	for (let i = 0; i < trees.length; i++) {
+		if (!treeRank.has(trees[i])) treeRank.set(trees[i], i);
+	}
+	const best = new Map<string, { rank: number; row: R }>();
+	for (const row of rows) {
+		if (!(row.tree && checkCompleted(row.outcome))) continue;
+		const rank = treeRank.get(row.tree);
+		if (rank === undefined) continue;
+		const current = best.get(row.name);
+		if (!current || isBetterTreeRow(rank, row, current.rank, current.row)) {
+			best.set(row.name, { rank, row });
+		}
+	}
+	return [...best.values()]
+		.map(({ row }) => row)
+		.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function isBetterTreeRow(
+	rankA: number,
+	a: { createdAt: Date; rowid: number },
+	rankB: number,
+	b: { createdAt: Date; rowid: number },
+): boolean {
+	if (rankA !== rankB) return rankA < rankB;
+	const timeDiff = a.createdAt.getTime() - b.createdAt.getTime();
+	if (timeDiff !== 0) return timeDiff > 0;
+	return Number(a.rowid) > Number(b.rowid);
 }

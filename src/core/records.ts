@@ -8,6 +8,7 @@ import {
 
 export const MAX_LOG_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_REUSE_COMMITS = 50;
 
 export const CHECK_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const WORKFLOW_CHECK_NAME_PATTERN =
@@ -187,6 +188,7 @@ export const CreateCheckSchema = CheckRecordSchema.extend({
 export const CreateChecksInputSchema = z.object({
 	repo: RepoSchema,
 	sha: ShaSchema,
+	tree: ShaSchema.optional(),
 	branch: z.string().min(1),
 	checks: z
 		.array(CreateCheckSchema)
@@ -198,6 +200,29 @@ export const CreateChecksInputSchema = z.object({
 	notRun: NotRunInputSchema.optional(),
 });
 export type CreateChecksInput = z.infer<typeof CreateChecksInputSchema>;
+
+export const LatestChecksByTreesInputSchema = z.object({
+	repo: RepoSchema,
+	trees: z.array(ShaSchema).min(1).max(MAX_REUSE_COMMITS),
+});
+export type LatestChecksByTreesInput = z.infer<
+	typeof LatestChecksByTreesInputSchema
+>;
+
+export const TreeCheckResultSchema = CheckRecordSchema.extend({
+	sha: ShaSchema,
+	tree: ShaSchema,
+	createdAt: z.iso.datetime(),
+	uploader: z.string().nullable(),
+});
+export type TreeCheckResultOutput = z.infer<typeof TreeCheckResultSchema>;
+
+export const LatestChecksByTreesOutputSchema = z.object({
+	checks: z.array(TreeCheckResultSchema),
+});
+export type LatestChecksByTreesOutput = z.infer<
+	typeof LatestChecksByTreesOutputSchema
+>;
 
 const bytes = z.number().int().nonnegative().optional();
 export const CreateScreensInputSchema = z.object({

@@ -7,11 +7,18 @@ import type { CheckRecord } from "../core/records.js";
 import {
 	checkStatus,
 	interruptedStatus,
+	reusedCheckStatus,
 	type StatusPost,
 	statusContext,
 } from "../core/status.js";
 import type { Check } from "../lib/check-config.js";
-import { isPosted, type PostedResult, type Result } from "./checks.js";
+import {
+	isPosted,
+	type PostedResult,
+	type Result,
+	type ReusedResult,
+	type ReuseOrigin,
+} from "./checks.js";
 import type { Plan } from "./plan.js";
 import type { NotRunJob } from "./workflow-scan.js";
 
@@ -27,8 +34,6 @@ export function checkOutcome(result: PostedResult): CheckOutcome {
 	switch (result.status) {
 		case "blocked":
 			return { status: "blocked", blockedOn: result.blockedOn ?? [] };
-		case "path-skipped":
-			return { status: "path-skipped" };
 		case "passed":
 			return { status: "passed", durationMs };
 		case "failed":
@@ -59,6 +64,10 @@ export function outcome(
 		(check) => byName.get(check.name) ?? [],
 	);
 	const posted = ordered.filter(isPosted);
+	const carriedOver = ordered.filter(
+		(result): result is ReusedResult & { from: ReuseOrigin } =>
+			result.status === "reused" && result.from !== undefined,
+	);
 	const logs = posted.filter(
 		(result) =>
 			result.status === "passed" ||
@@ -78,9 +87,6 @@ export function outcome(
 	const errored = states.filter((outcome) => !checkCompleted(outcome)).length;
 	const failures = states.filter(checkFailed).length;
 	const passed = states.filter(({ status }) => status === "passed").length;
-	const pathSkipped = states.filter(
-		({ status }) => status === "path-skipped",
-	).length;
 	const countEntries = [
 		...(failures > 0
 			? ([
@@ -88,10 +94,7 @@ export function outcome(
 					[blocked, "blocked"],
 					[errored, "errored"],
 				] as const)
-			: ([
-					[passed, "passed"],
-					[pathSkipped, "path-skipped"],
-				] as const)),
+			: ([[passed, "passed"]] as const)),
 		...(notRun.length > 0 ? ([[notRun.length, "not run"]] as const) : []),
 	];
 	const counts = countEntries
@@ -100,7 +103,7 @@ export function outcome(
 		.join(", ");
 
 	const noRunMessage =
-		posted.length === 0
+		posted.length === 0 && carriedOver.length === 0
 			? plan.selected.length > 0
 				? `0 Checks run on ${sha.slice(0, 7)}; ${counts}. --force runs them again`
 				: `0 Checks run on ${sha.slice(0, 7)}; ${counts}`
@@ -116,17 +119,16 @@ export function outcome(
 			...notRun.map((entry) => entry.job.length),
 		),
 		selected: plan.selected.length,
-		pathSkipped,
 		notRunCount: notRun.length,
 		failures,
-		checks: [
-			...posted.filter((result) => result.status === "path-skipped"),
-			...posted.filter((result) => result.status !== "path-skipped"),
-		].map(
+		checks: posted.map(
 			(result): CheckRecord => ({
 				name: result.check.name,
 				outcome: checkOutcome(result),
 			}),
+		),
+		carriedOverPosts: carriedOver.map((result) =>
+			reusedCheckStatus(result.check.name, result.from.sha, result.from.reason),
 		),
 		message: noRunMessage,
 		exitCode: failures > 0 ? 1 : 0,
@@ -136,7 +138,7 @@ export function outcome(
 export function postingOutcome(
 	run: Pick<
 		ReturnType<typeof outcome>,
-		"selected" | "pathSkipped" | "failures" | "exitCode"
+		"selected" | "failures" | "exitCode"
 	> & {
 		notRunCount?: number;
 	},
@@ -159,9 +161,7 @@ export function postingOutcome(
 	const totals = `${
 		run.failures
 			? `${run.failures} of ${run.selected} Checks failed`
-			: run.pathSkipped > 0
-				? `${run.selected - run.pathSkipped} passed, ${run.pathSkipped} skipped`
-				: `all ${run.selected} Checks passed`
+			: `all ${run.selected} Checks passed`
 	}${notRunSuffix}`;
 	return {
 		message:

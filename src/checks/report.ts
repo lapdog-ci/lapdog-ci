@@ -13,14 +13,21 @@ export function printCheckResults(
 ): void {
 	for (const result of results) {
 		const name = result.check.name.padEnd(width);
+		if (result.status === "reused" && result.from) {
+			const short = result.from.sha.slice(0, 7);
+			const why =
+				result.from.reason === "same-tree"
+					? `passed on ${short}, same tree`
+					: `passed on ${short}, no matching changes since`;
+			const where = result.stored.localOnly ? ", only on this machine" : "";
+			print(`${name}  reused  ${why}${where}`);
+			continue;
+		}
 		const final =
 			result.status === "reused" ? result.stored.outcome : checkOutcome(result);
 		const details: string[] = [];
 		let label: string = final.status;
-		if (final.status === "path-skipped") {
-			label = "skipped";
-			details.push("no matching changes");
-		} else if (final.status === "blocked") {
+		if (final.status === "blocked") {
 			details.push(`depends on ${final.blockedOn.join(", ")}`);
 		} else {
 			label = `${label.padEnd(7)}  ${Math.round(final.durationMs / 1000)}s`;

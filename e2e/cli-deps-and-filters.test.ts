@@ -1,16 +1,165 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import {
+	type CheckOutcome,
+	pickLatestChecksByTrees,
+} from "../src/core/outcomes.ts";
 import { createLocalStore } from "../src/lib/local-store.ts";
 import {
 	allOutput,
+	BIN,
 	git,
 	makeRepo,
+	type Repo,
 	readIfPresent,
 	runChecks,
 } from "./cli-helpers.ts";
+
+function runChecksAsync(
+	repo: Repo,
+	args: string[] = [],
+	env: NodeJS.ProcessEnv = {},
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, [BIN, "checks", ...args], {
+			cwd: repo.dir,
+			env: {
+				...process.env,
+				PATH: `${repo.fakeBin}:${process.env.PATH}`,
+				LAPDOG_LOCK: repo.lock,
+				...env,
+			},
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (d: Buffer) => {
+			stdout += d.toString("utf8");
+		});
+		child.stderr.on("data", (d: Buffer) => {
+			stderr += d.toString("utf8");
+		});
+		child.on("error", reject);
+		child.on("close", (status) => resolve({ status, stdout, stderr }));
+	});
+}
+
+async function commitFile(
+	repo: Repo,
+	path: string,
+	content: string,
+	message = path,
+) {
+	const full = join(repo.dir, path);
+	await mkdir(join(full, ".."), { recursive: true });
+	await writeFile(full, content);
+	git(["add", "."], repo.dir);
+	git(["commit", "-qm", message], repo.dir);
+	return git(["rev-parse", "HEAD"], repo.dir);
+}
+
+async function startFakeCloud() {
+	const rows: Array<{
+		sha: string;
+		tree: string | null;
+		createdAt: Date;
+		rowid: number;
+		name: string;
+		outcome: CheckOutcome;
+		uploader: string | null;
+	}> = [];
+	let seq = 0;
+	const seed = (
+		sha: string,
+		tree: string | null,
+		checks: Array<{ name: string; outcome: CheckOutcome }>,
+	) => {
+		const createdAt = new Date();
+		seq += 1;
+		for (const { name, outcome } of checks) {
+			rows.push({
+				sha,
+				tree,
+				createdAt,
+				rowid: seq,
+				name,
+				outcome,
+				uploader: "teammate",
+			});
+		}
+		return `run-${seq}`;
+	};
+	const server = createServer((req, res) => {
+		const chunks: Buffer[] = [];
+		req.on("data", (chunk: Buffer) => chunks.push(chunk));
+		req.on("end", () => {
+			const url = req.url ?? "";
+			const body = Buffer.concat(chunks).toString("utf8");
+			const json = (status: number, data: unknown) => {
+				res.writeHead(status, { "Content-Type": "application/json" });
+				res.end(JSON.stringify(data));
+			};
+			if (req.method === "POST" && url === "/api/v1/checks") {
+				const input = JSON.parse(body) as {
+					sha: string;
+					tree?: string;
+					checks: Array<{ name: string; outcome: CheckOutcome }>;
+				};
+				const id = seed(input.sha, input.tree ?? null, input.checks);
+				return json(200, {
+					id,
+					url: `https://cloud.test/r/${id}`,
+					uploads: [],
+				});
+			}
+			if (req.method === "POST" && url.endsWith("/finalize")) {
+				return json(200, { missing: [] });
+			}
+			if (req.method === "POST" && url === "/api/v1/checks/latest-by-trees") {
+				const { trees } = JSON.parse(body) as { trees: string[] };
+				const checks = pickLatestChecksByTrees(trees, rows).map((r) => ({
+					...r,
+					createdAt: r.createdAt.toISOString(),
+				}));
+				return json(200, { checks });
+			}
+			if (req.method === "GET" && url.startsWith("/api/v1/commits/")) {
+				return json(200, { checks: [], notRun: [], runs: [], screens: null });
+			}
+			return json(404, { error: "not found" });
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const { port } = server.address() as AddressInfo;
+	return {
+		apiUrl: `http://127.0.0.1:${port}`,
+		seed,
+		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+	};
+}
+
+async function seedHead(
+	repo: Repo,
+	checks: Array<{ name: string; outcome: CheckOutcome }>,
+	cloud?: Awaited<ReturnType<typeof startFakeCloud>>,
+) {
+	const sha = git(["rev-parse", "HEAD"], repo.dir);
+	const tree = git(["rev-parse", "HEAD^{tree}"], repo.dir);
+	if (cloud) {
+		cloud.seed(sha, tree, checks);
+	} else {
+		const local = await createLocalStore(repo.dir);
+		await local.writeChecks({ sha, tree, checks, logs: [] });
+		await local.close();
+	}
+	return sha;
+}
 
 describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
 	test("MC-11 MC-18 MC-19 MC-20 MC-40 MC-41: schedules dependencies, blocks failures, and reruns required dependencies", async () => {
@@ -123,7 +272,7 @@ describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
 		}
 	});
 
-	test("MC-22 MC-23 MC-24 MC-26 MC-27 MC-29 MC-30: run_if_changed matching", async () => {
+	test("MC-22 MC-23 MC-24 MC-26 MC-27 MC-29 MC-30: run_if_changed reuses an earlier pass when no matching file changed", async () => {
 		const config = `checks:
   - name: source
     command: "echo source"
@@ -136,7 +285,11 @@ describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
     run_if_changed: ["docs/**"]
 `;
 		const repo = await makeRepo(config);
-		git(["push", "-q", "origin", "HEAD:refs/heads/main"], repo.dir);
+		const baseSha = await seedHead(repo, [
+			{ name: "source", outcome: { status: "passed", durationMs: 1000 } },
+			{ name: "generated", outcome: { status: "passed", durationMs: 1000 } },
+			{ name: "docs", outcome: { status: "passed", durationMs: 1000 } },
+		]);
 		await mkdir(join(repo.dir, "src"), { recursive: true });
 		await mkdir(join(repo.dir, "src/generated"), { recursive: true });
 		await writeFile(join(repo.dir, "src/app.ts"), "changed");
@@ -144,16 +297,22 @@ describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
 		git(["add", "."], repo.dir);
 		git(["commit", "-qm", "source change"], repo.dir);
 		const postLog = join(await mkdtemp(join(tmpdir(), "lapdog-p4-")), "posts");
-		const result = runChecks(repo, ["--force"], { GH_POST_LOG: postLog });
-		expect(result.status).toBe(0);
+		const result = runChecks(repo, [], { GH_POST_LOG: postLog });
+		expect(result.status, allOutput(result)).toBe(0);
 		expect(result.stdout).toMatch(/source\s+passed/);
-		expect(result.stdout).toMatch(/generated\s+skipped {2}no matching changes/);
-		expect(result.stdout).toMatch(/docs\s+skipped {2}no matching changes/);
+		expect(result.stdout).toContain(
+			`generated  reused  passed on ${baseSha.slice(0, 7)}, no matching changes since`,
+		);
+		expect(result.stdout).toContain(
+			`docs       reused  passed on ${baseSha.slice(0, 7)}, no matching changes since`,
+		);
 		expect(existsSync(join(repo.dir, "generated-ran"))).toBe(false);
 		const posts = await readFile(postLog, "utf8");
 		expect(posts).toContain("state=success");
 		expect(posts).toContain("context=lapdog/generated");
-		expect(posts).toContain("description=no matching changes");
+		expect(posts).toContain(
+			`description=passed on ${baseSha.slice(0, 7)}; no matching changes since`,
+		);
 		const empty = await makeRepo(
 			`checks:\n  - name: empty\n    command: echo bad\n    run_if_changed: []\n`,
 		);
@@ -168,7 +327,11 @@ describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
 		const repo = await makeRepo(
 			`checks:\n  - name: env\n    command: echo env\n    run_if_changed: [src/**]\n  - name: all\n    command: echo all\n    run_if_changed: ["**"]\n  - name: docs\n    command: echo docs\n    run_if_changed: [docs/**]\n`,
 		);
-		git(["push", "-q", "origin", "HEAD:refs/heads/main"], repo.dir);
+		const baseSha = await seedHead(repo, [
+			{ name: "env", outcome: { status: "passed", durationMs: 1000 } },
+			{ name: "all", outcome: { status: "passed", durationMs: 1000 } },
+			{ name: "docs", outcome: { status: "passed", durationMs: 1000 } },
+		]);
 		await mkdir(join(repo.dir, "src"));
 		await writeFile(join(repo.dir, "src/.env"), "changed");
 		await mkdir(join(repo.dir, ".github/workflows"), { recursive: true });
@@ -179,8 +342,211 @@ describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
 		expect(result.status, allOutput(result)).toBe(0);
 		expect(result.stdout).toMatch(/env\s+passed/);
 		expect(result.stdout).toMatch(/all\s+passed/);
-		expect(result.stdout).toMatch(/docs\s+skipped {2}no matching changes/);
+		expect(result.stdout).toContain(
+			`docs  reused  passed on ${baseSha.slice(0, 7)}, no matching changes since`,
+		);
 	});
+
+	test.each(["signed out", "signed in"] as const)(
+		"cross-commit reuse matrix (%s)",
+		async (mode) => {
+			const cloud = mode === "signed in" ? await startFakeCloud() : undefined;
+			const cloudEnv: NodeJS.ProcessEnv = cloud
+				? { LAPDOG_API_URL: cloud.apiUrl, LAPDOG_TOKEN: "lpd_test_token" }
+				: {
+						LAPDOG_TOKEN: "",
+						XDG_CONFIG_HOME: await mkdtemp(join(tmpdir(), "lapdog-xdg-")),
+					};
+			const config = `checks:
+  - name: lint
+    command: echo lint
+  - name: e2e
+    command: '[ -f e2e/ok ]'
+    run_if_changed: ["e2e/**"]
+`;
+			try {
+				// Row 1: e2e passed on main -> reused on docs-only PR commit.
+				const r1 = await makeRepo(config);
+				const mainSha1 = await seedHead(
+					r1,
+					[{ name: "e2e", outcome: { status: "passed", durationMs: 1000 } }],
+					cloud,
+				);
+				await commitFile(r1, "README.md", "docs only\n");
+				const postLog1 = join(
+					await mkdtemp(join(tmpdir(), "lapdog-r1-")),
+					"posts",
+				);
+				const res1 = await runChecksAsync(r1, [], {
+					...cloudEnv,
+					GH_POST_LOG: postLog1,
+				});
+				expect(res1.status, allOutput(res1)).toBe(0);
+				expect(res1.stdout).toMatch(/lint\s+passed/);
+				expect(res1.stdout).toContain(
+					`e2e   reused  passed on ${mainSha1.slice(0, 7)}, no matching changes since`,
+				);
+				expect(await readFile(postLog1, "utf8")).toContain(
+					`description=passed on ${mainSha1.slice(0, 7)}; no matching changes since`,
+				);
+
+				// Row 2: e2e failed on main -> runs, and lapdog gate is NOT green.
+				const r2 = await makeRepo(config);
+				await seedHead(
+					r2,
+					[
+						{
+							name: "e2e",
+							outcome: { status: "failed", durationMs: 1000, exitCode: 1 },
+						},
+					],
+					cloud,
+				);
+				await commitFile(r2, "README.md", "docs only\n");
+				const postLog2 = join(
+					await mkdtemp(join(tmpdir(), "lapdog-r2-")),
+					"posts",
+				);
+				const res2 = await runChecksAsync(r2, [], {
+					...cloudEnv,
+					GH_POST_LOG: postLog2,
+				});
+				expect(res2.status, allOutput(res2)).toBe(1);
+				expect(res2.stdout).toMatch(/e2e\s+failed/);
+				expect(await readFile(postLog2, "utf8")).toMatch(
+					/state=failure.*context=lapdog(?:\s|$)/,
+				);
+
+				// Rows 3 & 4: no earlier result -> runs; second commit -> reuses first pass.
+				const r3 = await makeRepo(config);
+				const firstSha3 = await commitFile(r3, "e2e/ok", "ok\n");
+				const res3 = await runChecksAsync(r3, [], cloudEnv);
+				expect(res3.status, allOutput(res3)).toBe(0);
+				expect(res3.stdout).toMatch(/e2e\s+passed/);
+				await commitFile(r3, "README.md", "second commit docs\n");
+				const res4 = await runChecksAsync(r3, [], cloudEnv);
+				expect(res4.status, allOutput(res4)).toBe(0);
+				expect(res4.stdout).toContain(
+					`e2e   reused  passed on ${firstSha3.slice(0, 7)}, no matching changes since`,
+				);
+
+				// Row 5: second commit after failure on first -> runs again.
+				const r5 = await makeRepo(config);
+				expect((await runChecksAsync(r5, [], cloudEnv)).status).toBe(1);
+				await commitFile(r5, "README.md", "unrelated\n");
+				const res5Second = await runChecksAsync(r5, [], cloudEnv);
+				expect(res5Second.status, allOutput(res5Second)).toBe(1);
+				expect(res5Second.stdout).toMatch(/e2e\s+failed/);
+			} finally {
+				await cloud?.close();
+			}
+		},
+		30000,
+	);
+
+	test("squash merge reuses passes when up to date and reruns when main moved", async () => {
+		const config = `checks:
+  - name: lint
+    command: echo lint
+  - name: e2e
+    command: echo e2e
+    run_if_changed: ["e2e/**"]
+`;
+		const repo = await makeRepo(config, "main");
+		git(["push", "-q", "origin", "main"], repo.dir);
+		git(["switch", "-q", "-c", "pr-branch"], repo.dir);
+		await mkdir(join(repo.dir, "e2e"), { recursive: true });
+		await writeFile(join(repo.dir, "e2e/test.txt"), "v1\n");
+		git(["add", "."], repo.dir);
+		git(["commit", "-qm", "pr commit 1"], repo.dir);
+		await writeFile(join(repo.dir, "e2e/test.txt"), "v2\n");
+		git(["add", "."], repo.dir);
+		git(["commit", "-qm", "pr commit 2"], repo.dir);
+		const prSha = git(["rev-parse", "HEAD"], repo.dir);
+		expect(runChecks(repo).status).toBe(0);
+
+		// Squash merge up-to-date PR onto main: same tree as prSha!
+		git(["switch", "-q", "main"], repo.dir);
+		git(["merge", "-q", "--squash", "pr-branch"], repo.dir);
+		git(["commit", "-qm", "squash pr"], repo.dir);
+		git(["switch", "-q", "-c", "next-branch"], repo.dir);
+		const sameTreeRes = runChecks(repo);
+		expect(sameTreeRes.status, allOutput(sameTreeRes)).toBe(0);
+		expect(sameTreeRes.stdout).toContain(
+			`lint  reused  passed on ${prSha.slice(0, 7)}, same tree`,
+		);
+		expect(sameTreeRes.stdout).toContain(
+			`e2e   reused  passed on ${prSha.slice(0, 7)}, same tree`,
+		);
+
+		// Now main moves before another PR is squash-merged: new tree, does NOT reuse PR's passes.
+		git(["switch", "-q", "-c", "stale-pr"], repo.dir);
+		await writeFile(join(repo.dir, "e2e/stale.txt"), "stale\n");
+		git(["add", "."], repo.dir);
+		git(["commit", "-qm", "stale pr"], repo.dir);
+		expect(runChecks(repo).status).toBe(0);
+
+		git(["switch", "-q", "main"], repo.dir);
+		await writeFile(join(repo.dir, "main-moved.txt"), "moved\n");
+		git(["add", "."], repo.dir);
+		git(["commit", "-qm", "main moved"], repo.dir);
+		git(["merge", "-q", "--squash", "stale-pr"], repo.dir);
+		git(["commit", "-qm", "squash stale pr"], repo.dir);
+		git(["switch", "-q", "-c", "after-stale"], repo.dir);
+		const staleRes = runChecks(repo);
+		expect(staleRes.status, allOutput(staleRes)).toBe(0);
+		expect(staleRes.stdout).toMatch(/lint\s+passed/);
+		expect(staleRes.stdout).toMatch(/e2e\s+passed/);
+	}, 30000);
+
+	test("changing a Check's command or a dependency's command runs it again", async () => {
+		const repo = await makeRepo(`checks:
+  - name: build
+    command: echo build-v1
+  - name: e2e
+    command: echo e2e-v1
+    depends_on: [build]
+    run_if_changed: ["e2e/**"]
+`);
+		expect(runChecks(repo).status).toBe(0);
+
+		// Change e2e's command without touching e2e/ -> e2e must run.
+		await writeFile(
+			join(repo.dir, "lapdog.yml"),
+			`checks:
+  - name: build
+    command: echo build-v1
+  - name: e2e
+    command: echo e2e-v2
+    depends_on: [build]
+    run_if_changed: ["e2e/**"]
+`,
+		);
+		git(["add", "lapdog.yml"], repo.dir);
+		git(["commit", "-qm", "change e2e command"], repo.dir);
+		const res1 = runChecks(repo);
+		expect(res1.status, allOutput(res1)).toBe(0);
+		expect(res1.stdout).toMatch(/e2e\s+passed/);
+
+		// Change build's command (a dependency of e2e) without touching e2e/ -> e2e must run.
+		await writeFile(
+			join(repo.dir, "lapdog.yml"),
+			`checks:
+  - name: build
+    command: echo build-v2
+  - name: e2e
+    command: echo e2e-v2
+    depends_on: [build]
+    run_if_changed: ["e2e/**"]
+`,
+		);
+		git(["add", "lapdog.yml"], repo.dir);
+		git(["commit", "-qm", "change build command"], repo.dir);
+		const res2 = runChecks(repo);
+		expect(res2.status, allOutput(res2)).toBe(0);
+		expect(res2.stdout).toMatch(/build\s+passed/);
+		expect(res2.stdout).toMatch(/e2e\s+passed/);
+	}, 30000);
 
 	test("MC-43 MC-44 MC-45: copy runs the Check in a fresh copy of its folder at the tested commit", async () => {
 		const out = await mkdtemp(join(tmpdir(), "lapdog-copy-out-"));
@@ -311,11 +677,10 @@ describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
 		expect(result.stdout).toContain("filtered  passed");
 	});
 
-	test("MC-28: a stored path skip posts nothing", async () => {
+	test("MC-28: a stored pass on HEAD posts nothing", async () => {
 		const repo = await makeRepo(
 			`checks:\n  - name: docs\n    command: echo docs\n    run_if_changed: [docs/**]\n`,
 		);
-		git(["push", "-q", "origin", "HEAD:refs/heads/main"], repo.dir);
 		await writeFile(join(repo.dir, "other.txt"), "unrelated");
 		git(["add", "."], repo.dir);
 		git(["commit", "-qm", "unrelated change"], repo.dir);
@@ -329,26 +694,26 @@ describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
 		});
 		expect(result.status).toBe(0);
 		expect(result.stdout).toContain("0 Checks run on");
-		expect(result.stdout).toContain("no matching changes, reused");
+		expect(result.stdout).toContain("reused");
 		expect(await readIfPresent(postLog)).not.toContain("context=lapdog/");
 	});
 
-	test("MC-29: every Check path-skipped posts success without all-already-passed", async () => {
+	test("MC-29: every Check reused from an earlier commit posts success without zero-run message", async () => {
 		const repo = await makeRepo(
 			`checks:\n  - name: docs\n    command: echo docs\n    run_if_changed: [docs/**]\n  - name: source\n    command: echo source\n    run_if_changed: [src/**]\n`,
 		);
-		git(["push", "-q", "origin", "HEAD:refs/heads/main"], repo.dir);
+		expect(runChecks(repo).status).toBe(0);
 		await writeFile(join(repo.dir, "other.txt"), "unrelated");
 		git(["add", "."], repo.dir);
 		git(["commit", "-qm", "unrelated change"], repo.dir);
 		const postLog = join(
-			await mkdtemp(join(tmpdir(), "lapdog-p4-all-skipped-")),
+			await mkdtemp(join(tmpdir(), "lapdog-p4-all-reused-")),
 			"posts",
 		);
 		const result = runChecks(repo, [], { GH_POST_LOG: postLog });
 		expect(result.status).toBe(0);
-		expect(result.stdout).toContain("no matching changes");
-		expect(result.stdout).not.toContain("already passed on");
+		expect(result.stdout).toContain("no matching changes since");
+		expect(result.stdout).not.toContain("0 Checks run on");
 		const posts = await readFile(postLog, "utf8");
 		expect(posts.match(/state=success -f context=lapdog\//g)?.length).toBe(2);
 		expect(posts).toContain("state=success -f context=lapdog -f");
@@ -376,19 +741,22 @@ describe("lapdog CLI contract: dependencies, run_if_changed, and copy", () => {
 		expect(await gate()).toBe("state=success -f context=lapdog -f");
 	});
 
-	test("MC-31: --only applies run_if_changed to a nonmatching selected Check", async () => {
+	test("MC-31: --only reuses a nonmatching selected Check that passed earlier", async () => {
 		const repo = await makeRepo(
 			`checks:\n  - name: docs\n    command: echo docs\n    run_if_changed: [docs/**]\n  - name: source\n    command: echo source\n    run_if_changed: [src/**]\n`,
 		);
-		git(["push", "-q", "origin", "HEAD:refs/heads/main"], repo.dir);
+		const baseSha = repo.sha;
+		expect(runChecks(repo).status).toBe(0);
 		await mkdir(join(repo.dir, "docs"));
 		await writeFile(join(repo.dir, "docs/readme.md"), "docs");
 		git(["add", "."], repo.dir);
 		git(["commit", "-qm", "docs change"], repo.dir);
 		const result = runChecks(repo, ["--only", "source"]);
 		expect(result.status).toBe(0);
-		expect(result.stdout).toMatch(/source\s+skipped {2}no matching changes/);
-		expect(result.stdout).not.toMatch(/docs\s+(passed|skipped)/);
+		expect(result.stdout).toContain(
+			`source  reused  passed on ${baseSha.slice(0, 7)}, no matching changes since`,
+		);
+		expect(result.stdout).not.toMatch(/docs\s+(passed|reused)/);
 	});
 
 	test("MC-32: precedence and dependency rerun", async () => {

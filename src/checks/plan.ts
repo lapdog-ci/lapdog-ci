@@ -1,8 +1,8 @@
 import picomatch from "picomatch";
 import { checkCompleted } from "../core/outcomes.js";
-import type { StoredCheck } from "../core/store.js";
+import type { TreeCheckResult } from "../core/store.js";
 import type { Check } from "../lib/check-config.js";
-import type { Result } from "./checks.js";
+import type { Result, ReusedResult } from "./checks.js";
 
 export type Plan = {
 	selected: Check[];
@@ -10,11 +10,25 @@ export type Plan = {
 	skipped: Result[];
 };
 
+export type PriorTreeDiff = {
+	/** Files differing between the prior tree and HEAD's tree. */
+	changed: readonly string[];
+	/**
+	 * Parsed Checks from `lapdog.yml` at the prior tree when `lapdog.yml` is in
+	 * `changed`. `undefined` means `lapdog.yml` did not change; `null` means it
+	 * was missing or invalid at the prior tree.
+	 */
+	priorChecks?: readonly Check[] | null;
+};
+
 type PlanOptions = {
 	only?: readonly string[];
 	force: boolean;
-	latest: ReadonlyMap<string, StoredCheck>;
-	changed: readonly string[] | undefined;
+	headSha: string;
+	headTree: string;
+	latest: ReadonlyMap<string, TreeCheckResult>;
+	/** Keyed by prior tree hash (only needed for trees !== headTree). */
+	diffs?: ReadonlyMap<string, PriorTreeDiff>;
 };
 
 function dependencyClosure(
@@ -51,6 +65,84 @@ function matchesChangedPath(
 	});
 }
 
+const checkSignature = (c: Check) =>
+	JSON.stringify([
+		c.command,
+		c.timeout,
+		c.copy,
+		c.depends_on,
+		c.run_if_changed,
+	]);
+
+function configMatches(
+	checkName: string,
+	headByName: ReadonlyMap<string, Check>,
+	priorChecks: readonly Check[] | null | undefined,
+): boolean {
+	if (priorChecks === undefined) return true;
+	if (priorChecks === null) return false;
+	const priorByName = new Map(priorChecks.map((check) => [check.name, check]));
+	for (const name of dependencyClosure(headByName, [checkName])) {
+		const head = headByName.get(name);
+		const prior = priorByName.get(name);
+		if (!(head && prior && checkSignature(head) === checkSignature(prior)))
+			return false;
+	}
+	return true;
+}
+
+function reuseSameCommit(
+	check: Check,
+	prior: TreeCheckResult,
+	headSha: string,
+	latest: ReadonlyMap<string, TreeCheckResult>,
+): { reused: ReusedResult; blockers?: string[] } | undefined {
+	if (prior.outcome.status !== "blocked") {
+		return { reused: { check, status: "reused", stored: prior } };
+	}
+	const blockers = prior.outcome.blockedOn;
+	const stillBlocked = blockers.every((name) => {
+		const dep = latest.get(name);
+		if (!(dep && dep.sha === headSha && checkCompleted(dep.outcome)))
+			return false;
+		const { status } = dep.outcome;
+		return (
+			status === "failed" || status === "timed-out" || status === "blocked"
+		);
+	});
+	return stillBlocked
+		? { reused: { check, status: "reused", stored: prior }, blockers }
+		: undefined;
+}
+
+function reuseEarlierCommit(
+	check: Check,
+	prior: TreeCheckResult,
+	headTree: string,
+	byName: ReadonlyMap<string, Check>,
+	diffs?: ReadonlyMap<string, PriorTreeDiff>,
+): ReusedResult | undefined {
+	if (prior.outcome.status !== "passed") return undefined;
+	if (prior.tree === headTree) {
+		return {
+			check,
+			status: "reused",
+			stored: prior,
+			from: { sha: prior.sha, reason: "same-tree" },
+		};
+	}
+	const diff = check.run_if_changed ? diffs?.get(prior.tree) : undefined;
+	if (!diff || matchesChangedPath(check.run_if_changed ?? [], diff.changed))
+		return undefined;
+	if (!configMatches(check.name, byName, diff.priorChecks)) return undefined;
+	return {
+		check,
+		status: "reused",
+		stored: prior,
+		from: { sha: prior.sha, reason: "no-matching-changes" },
+	};
+}
+
 export function planRun(checks: Check[], options: PlanOptions): Plan {
 	const byName = new Map(checks.map((check) => [check.name, check]));
 	// --only selects the named Checks and their transitive dependencies.
@@ -59,47 +151,33 @@ export function planRun(checks: Check[], options: PlanOptions): Plan {
 		? checks.filter((check) => selection.has(check.name))
 		: checks;
 
-	const { changed, force, latest } = options;
-	const previous = (name: string) => {
-		const stored = latest.get(name);
-		return stored && checkCompleted(stored.outcome) ? stored : undefined;
-	};
-	const pathSkipped = (check: Check) =>
-		check.run_if_changed &&
-		changed !== undefined &&
-		!matchesChangedPath(check.run_if_changed, changed);
-
+	const { force, headSha, headTree, latest, diffs } = options;
 	const skipped = new Map<string, Result>();
-	const blockedCandidates = new Map<Check, BlockedCandidate>();
+	const blockedCandidates = new Map<Check, string[]>();
 	const seeds = new Set<string>();
-	for (const check of selected) {
-		const prior = previous(check.name);
-		const blockers =
-			prior?.outcome.status === "blocked" ? prior.outcome.blockedOn : undefined;
-		const filtered = pathSkipped(check) ?? false;
-		const stillBlocked = blockers?.every((name) => {
-			const status = previous(name)?.outcome.status;
-			return (
-				status === "failed" || status === "timed-out" || status === "blocked"
-			);
-		});
 
-		if (
-			prior &&
-			((!force && (!blockers || stillBlocked)) ||
-				(filtered && prior.outcome.status === "path-skipped"))
-		) {
-			skipped.set(check.name, { check, status: "reused", stored: prior });
-			if (blockers)
-				blockedCandidates.set(check, { dependencies: blockers, filtered });
-		} else if (filtered) {
-			skipped.set(check.name, { check, status: "path-skipped", duration: 0 });
-		} else {
+	for (const check of selected) {
+		const prior = force ? undefined : latest.get(check.name);
+		if (!(prior && checkCompleted(prior.outcome))) {
 			seeds.add(check.name);
+			continue;
 		}
+		if (prior.sha === headSha) {
+			const match = reuseSameCommit(check, prior, headSha, latest);
+			if (match) {
+				skipped.set(check.name, match.reused);
+				if (match.blockers) blockedCandidates.set(check, match.blockers);
+			} else {
+				seeds.add(check.name);
+			}
+			continue;
+		}
+		const match = reuseEarlierCommit(check, prior, headTree, byName, diffs);
+		if (match) skipped.set(check.name, match);
+		else seeds.add(check.name);
 	}
 
-	const mustRun = resolveRunSet(byName, seeds, blockedCandidates, skipped);
+	const mustRun = resolveRunSet(byName, seeds, blockedCandidates);
 	return {
 		selected,
 		run: selected.filter((check) => mustRun.has(check.name)),
@@ -109,31 +187,24 @@ export function planRun(checks: Check[], options: PlanOptions): Plan {
 	};
 }
 
-type BlockedCandidate = { dependencies: string[]; filtered: boolean };
-
 function resolveRunSet(
 	byName: ReadonlyMap<string, Check>,
 	seeds: Iterable<string>,
-	blockedCandidates: Map<Check, BlockedCandidate>,
-	skipped: Map<string, Result>,
+	blockedCandidates: Map<Check, string[]>,
 ): Set<string> {
 	// Required dependencies run because their output may be missing locally.
 	let mustRun = dependencyClosure(byName, seeds);
 	// A dependency added by the closure can invalidate another blocked result.
 	for (;;) {
 		const additional: string[] = [];
-		for (const [check, { dependencies, filtered }] of blockedCandidates) {
+		for (const [check, dependencies] of blockedCandidates) {
 			if (
 				mustRun.has(check.name) ||
 				!dependencies.some((dep) => mustRun.has(dep))
 			)
 				continue;
 			blockedCandidates.delete(check);
-			if (filtered) {
-				skipped.set(check.name, { check, status: "path-skipped", duration: 0 });
-			} else {
-				additional.push(check.name);
-			}
+			additional.push(check.name);
 		}
 		if (additional.length === 0) return mustRun;
 		mustRun = dependencyClosure(byName, [...mustRun, ...additional]);

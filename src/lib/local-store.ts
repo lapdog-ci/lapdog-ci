@@ -7,18 +7,23 @@ import {
 	desc,
 	eq,
 	getTableColumns,
+	inArray,
 	isNotNull,
 	like,
 	sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
-
+import {
+	CheckOutcomeSchema,
+	pickLatestChecksByTrees,
+} from "../core/outcomes.js";
 import type {
 	LogTarget,
 	Store,
 	StoredLog,
 	StoredRun,
 	StoredScreens,
+	TreeCheckResult,
 	WriteChecksInput,
 	WriteRunInput,
 	WriteScreensInput,
@@ -242,6 +247,38 @@ export class LocalStore implements Store {
 		return content === undefined ? undefined : { content, localPath: path };
 	}
 
+	async latestChecksByTrees(
+		trees: readonly string[],
+	): Promise<TreeCheckResult[]> {
+		if (trees.length === 0) return [];
+		const db = await this.db;
+		const rows = await db
+			.select({
+				sha: checkRun.sha,
+				tree: checkRun.tree,
+				createdAt: checkRun.createdAt,
+				rowid: sql<number>`${checkRun}.rowid`,
+				name: checkResult.name,
+				outcome: checkResult.outcome,
+			})
+			.from(checkRun)
+			.innerJoin(checkResult, eq(checkResult.runId, checkRun.id))
+			.where(inArray(checkRun.tree, [...trees]));
+		const parsed = rows.flatMap((row) => {
+			if (!row.tree) return [];
+			const outcome = CheckOutcomeSchema.safeParse(row.outcome);
+			if (!outcome.success) return [];
+			return [{ ...row, tree: row.tree, outcome: outcome.data }];
+		});
+		return pickLatestChecksByTrees(trees, parsed).map((row) => ({
+			sha: row.sha,
+			tree: row.tree,
+			name: row.name,
+			outcome: row.outcome,
+			createdAt: row.createdAt.toISOString(),
+		}));
+	}
+
 	async writeChecks(input: WriteChecksInput) {
 		const db = await this.db;
 		const id = randomUUID();
@@ -267,6 +304,7 @@ export class LocalStore implements Store {
 			db.insert(checkRun).values({
 				id,
 				sha: input.sha,
+				tree: input.tree ?? null,
 				branch: input.branch ?? this.branch,
 				notRun: input.notRun,
 			}),

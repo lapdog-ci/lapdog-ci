@@ -40,17 +40,33 @@ export function headCommit(cwd?: string): Promise<string> {
 	return git(["rev-parse", "HEAD"], cwd);
 }
 
-export function mergeBaseWithOrigin(
-	branch: string,
+export async function recentCommits(
 	cwd: string,
-): Promise<string> {
-	return git(["merge-base", `origin/${branch}`, "HEAD"], cwd);
+	limit: number,
+): Promise<Array<{ sha: string; tree: string }>> {
+	const output = await git(
+		["log", "--topo-order", "-n", String(limit), "--format=%H %T", "HEAD"],
+		cwd,
+	);
+	return output
+		.split("\n")
+		.filter(Boolean)
+		.flatMap((line) => {
+			const [sha, tree] = line.split(" ");
+			return sha && tree ? [{ sha, tree }] : [];
+		});
 }
 
-export async function diffNames(base: string, cwd: string): Promise<string[]> {
-	return (await git(["diff", "--name-only", base, "HEAD"], cwd))
-		.split("\n")
-		.filter(Boolean);
+export async function showFile(
+	cwd: string,
+	tree: string,
+	path: string,
+): Promise<string | undefined> {
+	try {
+		return await git(["show", `${tree}:${path}`], cwd);
+	} catch {
+		return undefined;
+	}
 }
 
 // The configured URL, not `git remote get-url`: an insteadOf rewrite changes

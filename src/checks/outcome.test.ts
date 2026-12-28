@@ -6,7 +6,11 @@ import { outcome, postingOutcome, shutdownPosts } from "./outcome.js";
 import { planRun } from "./plan.js";
 
 // biome-ignore lint/security/noSecrets: deterministic test fixture, not a credential
-const sha = "abcdef1234567890";
+const sha = "abcdef1234567890abcdef1234567890abcdef12";
+const headTree = "1111111111111111111111111111111111111111";
+// biome-ignore lint/security/noSecrets: deterministic test fixture, not a credential
+const prevSha = "5e2c9a1234567890abcdef1234567890abcdef12";
+const prevTree = "2222222222222222222222222222222222222222";
 const { checks } = ConfigSchema.parse({
 	checks: [
 		{ name: "build", command: "build" },
@@ -62,8 +66,9 @@ test.each([
 	const plan = planRun(checks, {
 		only: ["build"],
 		force: false,
+		headSha: sha,
+		headTree,
 		latest: new Map(),
-		changed: [],
 	});
 	const report = outcome(
 		plan,
@@ -83,47 +88,63 @@ test.each([
 	expect(report.exitCode).toBe(scenario.exitCode);
 });
 
-test("an all-already-passed selection has a zero-run message and no posts", () => {
+test("an all-already-passed selection on HEAD has a zero-run message and no posts", () => {
 	const plan = planRun(checks, {
 		only: ["lint"],
 		force: false,
+		headSha: sha,
+		headTree,
 		latest: new Map([
 			[
 				"lint",
-				{ name: "lint", outcome: { status: "passed", durationMs: 1000 } },
+				{
+					name: "lint",
+					sha,
+					tree: headTree,
+					outcome: { status: "passed", durationMs: 1000 },
+				},
 			],
 		]),
-		changed: [],
 	});
 
 	const report = outcome(plan, [], sha);
 
-	expect(
-		report.checks.map(({ name, outcome }) => checkStatus(name, outcome)),
-	).toEqual([]);
+	expect(report.checks).toEqual([]);
+	expect(report.carriedOverPosts).toEqual([]);
 	expect(report.message).toBe(
 		"0 Checks run on abcdef1; 1 passed. --force runs them again",
 	);
 	expect(report.exitCode).toBe(0);
 });
 
-test("an all-path-skipped selection posts success without the zero-run message", () => {
+test("cross-commit reuse posts success without writing to Store or printing the zero-run message", () => {
 	const plan = planRun(checks, {
 		only: ["docs"],
 		force: false,
-		latest: new Map(),
-		changed: ["src/index.ts"],
+		headSha: sha,
+		headTree,
+		latest: new Map([
+			[
+				"docs",
+				{
+					name: "docs",
+					sha: prevSha,
+					tree: prevTree,
+					outcome: { status: "passed", durationMs: 1000 },
+				},
+			],
+		]),
+		diffs: new Map([[prevTree, { changed: ["src/index.ts"] }]]),
 	});
 
 	const report = outcome(plan, [], sha);
 
-	expect(
-		report.checks.map(({ name, outcome }) => checkStatus(name, outcome)),
-	).toEqual([
+	expect(report.checks).toEqual([]);
+	expect(report.carriedOverPosts).toEqual([
 		{
 			context: "lapdog/docs",
 			state: "success",
-			description: "no matching changes",
+			description: "passed on 5e2c9a1; no matching changes since",
 		},
 	]);
 	expect(report.message).toBeUndefined();
@@ -134,39 +155,26 @@ test("an all-path-skipped selection posts success without the zero-run message",
 			pendingFailures: 0,
 			finalFailures: 0,
 		}).message,
-	).toContain("0 passed, 1 skipped");
+	).toContain("all 1 Checks passed");
 });
 
-test("posted summaries separate passing Checks from reused path skips", () => {
+test("the report uses config order and separates real runs from carried-over statuses", () => {
 	const plan = planRun(checks, {
 		force: false,
+		headSha: sha,
+		headTree,
 		latest: new Map([
-			["docs", { name: "docs", outcome: { status: "path-skipped" } }],
+			[
+				"docs",
+				{
+					name: "docs",
+					sha: prevSha,
+					tree: prevTree,
+					outcome: { status: "passed", durationMs: 1000 },
+				},
+			],
 		]),
-		changed: ["src/index.ts"],
-	});
-	const report = outcome(
-		plan,
-		[
-			{ check: lint, status: "passed", duration: 1 },
-			{ check: build, status: "passed", duration: 1 },
-		],
-		sha,
-	);
-	expect(
-		postingOutcome(report, "sam/parser", sha, {
-			posted: 2,
-			pendingFailures: 0,
-			finalFailures: 0,
-		}).message,
-	).toContain("2 passed, 1 skipped");
-});
-
-test("the report uses config order and posts path skips before completed Checks", () => {
-	const plan = planRun(checks, {
-		force: false,
-		latest: new Map(),
-		changed: [],
+		diffs: new Map([[prevTree, { changed: ["src/index.ts"] }]]),
 	});
 	const report = outcome(
 		plan,
@@ -182,10 +190,13 @@ test("the report uses config order and posts path skips before completed Checks"
 		"lint",
 		"docs",
 	]);
-	expect(report.checks.map((check) => check.name)).toEqual([
-		"docs",
-		"build",
-		"lint",
+	expect(report.checks.map((check) => check.name)).toEqual(["build", "lint"]);
+	expect(report.carriedOverPosts).toEqual([
+		{
+			context: "lapdog/docs",
+			state: "success",
+			description: "passed on 5e2c9a1; no matching changes since",
+		},
 	]);
 	expect(
 		postingOutcome(report, "sam/parser", sha, {
@@ -231,8 +242,9 @@ test.each([
 	const plan = planRun(checks, {
 		only: ["lint"],
 		force: false,
+		headSha: sha,
+		headTree,
 		latest: new Map(),
-		changed: [],
 	});
 	const report = outcome(
 		plan,
@@ -280,8 +292,9 @@ test("not-run jobs appear in postingOutcome summary without posting Commit Statu
 	const plan = planRun(checks, {
 		only: ["lint"],
 		force: false,
+		headSha: sha,
+		headTree,
 		latest: new Map(),
-		changed: [],
 	});
 	const notRun = [
 		{ job: "ci.yml/e2e", jobId: "e2e", reason: "needs secret DATABASE_URL" },
@@ -312,8 +325,9 @@ test("not-run jobs appear in postingOutcome summary without posting Commit Statu
 test("workflow with only not-run jobs exits 0 with no Commit Statuses", () => {
 	const plan = planRun([], {
 		force: false,
+		headSha: sha,
+		headTree,
 		latest: new Map(),
-		changed: [],
 	});
 	const report = outcome(plan, [], sha, [
 		{ job: "ci.yml/mac", jobId: "mac", reason: "runs-on macos-latest" },

@@ -187,7 +187,7 @@ export const deadPid = (pid: number) => {
 	}
 };
 
-export function allOutput(result: ReturnType<typeof runCli>) {
+export function allOutput(result: { stdout: string; stderr: string }) {
 	return `${result.stdout}${result.stderr}`;
 }
 

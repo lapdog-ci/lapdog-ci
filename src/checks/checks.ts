@@ -6,7 +6,7 @@ import type { CommandPorts } from "../lib/ports.js";
 export type PostedResult = {
 	check: Check;
 	// Named as in docs/context/check-states.md.
-	status: "passed" | "failed" | "blocked" | "path-skipped" | "error";
+	status: "passed" | "failed" | "blocked" | "error";
 	duration: number;
 	code?: number;
 	timedOut?: boolean;
@@ -17,13 +17,20 @@ export type PostedResult = {
 	blockedOn?: string[];
 };
 
-export type Result =
-	| PostedResult
-	| {
-			check: Check;
-			status: "reused";
-			stored: StoredCheck;
-	  };
+export type ReuseOrigin = {
+	sha: string;
+	reason: "same-tree" | "no-matching-changes";
+};
+
+export type ReusedResult = {
+	check: Check;
+	status: "reused";
+	stored: StoredCheck;
+	/** Set when reused from an earlier commit (different SHA from HEAD). */
+	from?: ReuseOrigin;
+};
+
+export type Result = PostedResult | ReusedResult;
 
 export function isPosted(result: Result): result is PostedResult {
 	return result.status !== "reused";
