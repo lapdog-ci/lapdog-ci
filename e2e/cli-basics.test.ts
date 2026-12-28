@@ -164,7 +164,7 @@ describe("lapdog CLI contract: basics and preflight", () => {
 		result = runChecks(main);
 		expect(result.status).toBe(1);
 		expect(result.stderr.trim()).toBe(
-			"error: on default branch main; run git switch -c <branch>, then lapdog-ci checks",
+			"error: main: cloud CI verifies this branch; not running Checks\nNo cloud CI? Set cloud_ci_branches: [] in lapdog.yml",
 		);
 	});
 

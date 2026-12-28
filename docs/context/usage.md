@@ -110,6 +110,7 @@ The exit code follows the command. A timeout exits 124, and lapdog errors exit 2
 ```yaml
 timeout: 60 # seconds one Check may run; optional; default 60
 jobs: 3 # Checks at once; optional; default all at once
+cloud_ci_branches: [canary, production] # optional; default is GitHub's default branch; set [] for no cloud CI
 checks:
   - name: lint
     command: pnpm lint
@@ -127,6 +128,20 @@ checks:
   - name: build
     command: act -j build # runs a GitHub Actions job locally; needs Docker
 ```
+
+`cloud_ci_branches` is an optional list of exact branch names verified by cloud CI:
+
+- **Not set (default):** GitHub's default branch. Keeps the recommended setup where cloud CI verifies the default branch.
+- **A list (e.g. `[canary, production]`):** only those branches. Lapdog skips Checks on them and runs Checks on every other branch, including the default branch if unlisted.
+- **`[]`:** no cloud CI. Lapdog runs Checks on every branch.
+
+On a listed branch, `git push` pushes, skips Checks, and prints `<branch>: cloud CI verifies this branch; not running Checks` (adding `No cloud CI? Set cloud_ci_branches: [] in lapdog.yml` when unset); `lapdog-ci checks` refuses with the same reason; and the pre-push guard allows `git push origin`. On the default branch when it is not listed, `git push` pushes and runs Checks, while `lapdog-ci checks` runs without pushing and stops if the commit is not on GitHub yet. After a squash merge with no cloud CI on the default branch, run `git switch <default> && git pull && lapdog-ci checks`.
+
+Without cloud CI you give up:
+
+- **No neutral machine.** Results depend on the Author's installed tools and ignored files.
+- **No proof.** Anyone with write access can post a passing status. That matters little to a solo developer and more to a team.
+- **No automatic check after a merge.** Someone has to run it.
 
 `depends_on` names the Checks this one needs finished first. A Check starts once every dependency has passed. Each Check runs at most once per Run, and posts one `pending` and one final status. If a dependency fails, times out, or is itself blocked, the Check doesn't run: its line reads `blocked  depends on <names>` and it posts `failure` with description `not run; depends on <names>`. Every `depends_on` name must exist in the file, no Check may depend on itself, and cycles are rejected.
 
@@ -244,7 +259,7 @@ Besides one status per Check, `lapdog-ci checks` posts a `lapdog` status for the
 
 It is posted after every Run, including one that reuses every result and posts no Check statuses. Before posting `success`, lapdog reads the commit's statuses from GitHub. If another clone or an overlapping Run left a Check failed or unposted, the status is not green, and `--force` reruns the Checks. A `--from-workflow` Run never posts it, so `require` only works for Checks in `lapdog.yml`.
 
-`lapdog-ci require` creates or updates the `lapdog` ruleset so the default branch requires that status. Check names can change without touching the rule. It keeps other rules in the ruleset, grants no bypass, and also refuses direct pushes to the default branch that lack the status. It needs admin access, and private repos need a paid GitHub plan.
+`lapdog-ci require` creates or updates the `lapdog` ruleset so the default branch requires that status (accepting rulesets targeting `~DEFAULT_BRANCH`, `~ALL`, or `refs/heads/<default-branch>`). Check names can change without touching the rule. It keeps other rules in the ruleset, grants no bypass, and also refuses direct pushes to the default branch that lack the status. Pass `--up-to-date` to also require pull requests to contain the latest base before merging (off by default; recommended when the default branch has no cloud CI). It needs admin access, and private repos need a paid GitHub plan.
 
 ## Checks with dependencies
 
@@ -353,26 +368,27 @@ See the [Run rules](run-rules.md) for the order in which selection, skips, depen
 
 Each error is one line naming what failed, followed by the command that fixes it. Nothing is pushed, run, or posted when the Runner refuses to start.
 
-| Situation                           | Error                                                                                                           | Exit      |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- | --------- |
-| Not a Clean Tree                    | `error: 2 uncommitted changes (src/login.ts, notes.txt); run git commit or git stash, then lapdog-ci checks`    | 1         |
-| On the default branch               | `error: on default branch main; run git switch -c <branch>, then lapdog-ci checks`                              | 1         |
-| Push rejected                       | `error: push of feature/login rejected, origin has newer commits; run git pull --rebase, then lapdog-ci checks` | 1         |
-| Push needs credentials              | `error: push to origin needs credentials; run gh auth setup-git, then lapdog-ci checks`                         | 1         |
-| `--no-push`, commit not on GitHub   | `error: 3f9c2ab is not on GitHub; run lapdog-ci checks without --no-push`                                       | 1         |
-| No GitHub token                     | `error: no GitHub token; run gh auth login, then lapdog-ci checks`                                              | 1         |
-| Invalid `lapdog.yml`                | `error: lapdog.yml is invalid`<br>`checks[0].command: has no command; add one, e.g. command: pnpm test`         | 1         |
-| `lapdog.yml` in the v0.1.0 map form | `error: lapdog.yml: checks must be a list; see usage.md for the list form`                                      | 1         |
-| Unknown option                      | `error: unknown option '--forse'`                                                                               | 2         |
-| Unknown `--only` name               | `error: unknown Check "verfy" for --only; Checks: lint, audit, verify, build, browser-smoke`                    | 2         |
-| Invalid `--jobs` value              | `error: invalid value "0" for --jobs; use a positive integer, such as --jobs 4`                                 | 2         |
-| `--lock` without a path             | `error: option '--lock <path>' argument missing`                                                                | 2         |
-| `--lock` with `--no-lock`           | `error: use --no-lock or --lock, not both`                                                                      | 2         |
-| Lock folder not writable            | `error: cannot create the folder for the lock file <path>; set --lock or LAPDOG_LOCK to a writable path`        | 1         |
-| Extra argument                      | `error: too many arguments for 'checks'. Expected 0 arguments but got 1: unit.`                                 | 2         |
-| Upload login expired (401)          | `warning: lapdog-ci login expired; run lapdog-ci auth login to upload logs` (stderr)                            | unchanged |
-| Upload failed                       | `warning: could not upload logs (<reason>); local logs: <paths>` (stderr)                                       | unchanged |
-| One or more log PUTs failed         | `warning: could not upload logs for <checks>; local logs: <paths>` (stderr)                                     | unchanged |
+| Situation                            | Error                                                                                                           | Exit      |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------- | --------- |
+| Not a Clean Tree                     | `error: 2 uncommitted changes (src/login.ts, notes.txt); run git commit or git stash, then lapdog-ci checks`    | 1         |
+| On a cloud CI branch                 | `error: main: cloud CI verifies this branch; not running Checks`                                                | 1         |
+| Default branch, commit not on GitHub | `error: 3f9c2ab is not on GitHub; run git push`                                                                 | 1         |
+| Push rejected                        | `error: push of feature/login rejected, origin has newer commits; run git pull --rebase, then lapdog-ci checks` | 1         |
+| Push needs credentials               | `error: push to origin needs credentials; run gh auth setup-git, then lapdog-ci checks`                         | 1         |
+| `--no-push`, commit not on GitHub    | `error: 3f9c2ab is not on GitHub; run lapdog-ci checks without --no-push`                                       | 1         |
+| No GitHub token                      | `error: no GitHub token; run gh auth login, then lapdog-ci checks`                                              | 1         |
+| Invalid `lapdog.yml`                 | `error: lapdog.yml is invalid`<br>`checks[0].command: has no command; add one, e.g. command: pnpm test`         | 1         |
+| `lapdog.yml` in the v0.1.0 map form  | `error: lapdog.yml: checks must be a list; see usage.md for the list form`                                      | 1         |
+| Unknown option                       | `error: unknown option '--forse'`                                                                               | 2         |
+| Unknown `--only` name                | `error: unknown Check "verfy" for --only; Checks: lint, audit, verify, build, browser-smoke`                    | 2         |
+| Invalid `--jobs` value               | `error: invalid value "0" for --jobs; use a positive integer, such as --jobs 4`                                 | 2         |
+| `--lock` without a path              | `error: option '--lock <path>' argument missing`                                                                | 2         |
+| `--lock` with `--no-lock`            | `error: use --no-lock or --lock, not both`                                                                      | 2         |
+| Lock folder not writable             | `error: cannot create the folder for the lock file <path>; set --lock or LAPDOG_LOCK to a writable path`        | 1         |
+| Extra argument                       | `error: too many arguments for 'checks'. Expected 0 arguments but got 1: unit.`                                 | 2         |
+| Upload login expired (401)           | `warning: lapdog-ci login expired; run lapdog-ci auth login to upload logs` (stderr)                            | unchanged |
+| Upload failed                        | `warning: could not upload logs (<reason>); local logs: <paths>` (stderr)                                       | unchanged |
+| One or more log PUTs failed          | `warning: could not upload logs for <checks>; local logs: <paths>` (stderr)                                     | unchanged |
 
 The Runner never force-pushes. A rejected push is the Author's to resolve.
 

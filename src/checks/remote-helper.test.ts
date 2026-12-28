@@ -9,6 +9,8 @@ function linesOf(lines: string[]) {
 function makePorts(overrides?: {
 	pushCode?: number;
 	defaultBranch?: string;
+	defaultBranchError?: Error;
+	cloudCiBranches?: string[];
 	headSha?: string;
 	pushedSha?: string;
 	dirty?: string;
@@ -23,10 +25,17 @@ function makePorts(overrides?: {
 		cwd: "/repo",
 		signal: new AbortController().signal,
 		log: (msg: string) => logs.push(msg),
+		loadChecks: async () => ({
+			checks: [],
+			cloudCiBranches: overrides?.cloudCiBranches,
+		}),
 		git: {
 			pushRefspec,
-			remoteHeadBranch: async () => overrides?.defaultBranch ?? "main",
-			remoteDefaultBranch: async () => overrides?.defaultBranch ?? "main",
+			repositoryRoot: async () => "/repo",
+			remoteDefaultBranch: () =>
+				overrides?.defaultBranchError
+					? Promise.reject(overrides.defaultBranchError)
+					: Promise.resolve(overrides?.defaultBranch ?? "main"),
 			headCommit: async () => overrides?.headSha ?? sha,
 			resolveCommit: async () => overrides?.pushedSha ?? sha,
 			workingTreeStatus: async () => overrides?.dirty ?? "",
@@ -99,8 +108,8 @@ describe("runRemoteHelper", () => {
 		expect(out).toBe("error refs/heads/feat pushed; lapdog Checks failed\n\n");
 	});
 
-	test("skips Checks on main", async () => {
-		const { ports, pushRefspec } = makePorts({ defaultBranch: "main" });
+	test("skips Checks on main when cloud_ci_branches is unset and prints hint", async () => {
+		const { ports, logs, pushRefspec } = makePorts({ defaultBranch: "main" });
 		const executeChecks = vi.fn(async () => 0);
 		let out = "";
 		await runRemoteHelper(
@@ -116,7 +125,57 @@ describe("runRemoteHelper", () => {
 		);
 		expect(pushRefspec).toHaveBeenCalledTimes(1);
 		expect(executeChecks).not.toHaveBeenCalled();
+		expect(logs.join("\n")).toContain(
+			"main: cloud CI verifies this branch; not running Checks",
+		);
+		expect(logs.join("\n")).toContain("cloud_ci_branches: []");
 		expect(out).toBe("ok refs/heads/main\n\n");
+	});
+
+	test("runs Checks on default branch when cloud_ci_branches is empty", async () => {
+		const { ports } = makePorts({
+			defaultBranch: "main",
+			cloudCiBranches: [],
+		});
+		const executeChecks = vi.fn(async () => 0);
+		let out = "";
+		await runRemoteHelper(
+			"origin",
+			{
+				lines: linesOf(["push refs/heads/main:refs/heads/main", ""]),
+				write: (text) => {
+					out += text;
+				},
+			},
+			ports,
+			executeChecks,
+		);
+		expect(executeChecks).toHaveBeenCalledTimes(1);
+		expect(out).toBe("ok refs/heads/main\n\n");
+	});
+
+	test("fails when default branch cannot be resolved and cloud_ci_branches is unset", async () => {
+		const { ports } = makePorts({
+			defaultBranchError: new Error(
+				"error: could not determine default branch of origin",
+			),
+		});
+		const executeChecks = vi.fn(async () => 0);
+		let out = "";
+		await runRemoteHelper(
+			"origin",
+			{
+				lines: linesOf(["push refs/heads/feat:refs/heads/feat", ""]),
+				write: (text) => {
+					out += text;
+				},
+			},
+			ports,
+			executeChecks,
+		);
+		expect(executeChecks).not.toHaveBeenCalled();
+		expect(out).toContain("error refs/heads/feat");
+		expect(out).toContain("could not determine default branch");
 	});
 
 	test("refuses force pushes without pushing to origin", async () => {

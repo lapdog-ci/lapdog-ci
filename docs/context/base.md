@@ -29,7 +29,7 @@ The solution consists of a lightweight CLI wrapper (`lapdog-ci`) paired with a d
 
 Major decisions:
 
-- **Lapdog for pull requests; Main CI stays in the cloud.** Main still needs a neutral authority, because Lapdog trusts the Author's machine.
+- **Lapdog for pull requests; cloud CI recommended on long-lived branches.** Cloud CI is recommended as a neutral authority because Lapdog trusts the Author's machine. Set `cloud_ci_branches` in `lapdog.yml` to name which branches cloud CI verifies (`[]` when you have no cloud CI).
 - **CI results live in GitHub, not in Git.** Results and logs stay out of the repository; Records live in a Local Store outside Git objects and refs.
 - **The CLI acts on GitHub as the Author, through `gh`.** lapdog ships no GitHub secret.
 
@@ -52,11 +52,11 @@ Smaller decisions, easy to reverse:
 - **Author Token Scope:** Each Author's `gh` token must be allowed to write commit statuses (the classic `repo` scope, or fine-grained `Commit statuses: write`). The default `gh auth login` scopes already include this.
 - **Branch Protection Is Opt-In:** Commit Statuses are informational unless a repo runs `lapdog-ci require`, which makes GitHub require the single `lapdog` status. Requiring each `lapdog/<check>` status would have to be kept in sync with `lapdog.yml` by hand.
 - **Trust Model:** Because execution occurs on developer machines rather than isolated cloud runners, this relies on team trust rather than cryptographic server enforcement. Any Author with write access can post any status.
-- **Main stays on GitHub CI:** We want main branch to be verified by a neutral authoritative CI. PRs are lower stake and agentically-run local CI is fine.
+- **Cloud CI on long-lived branches is recommended:** Without cloud CI, you give up a neutral machine (results depend on local tools and ignored files), third-party proof (anyone with write access can post a passing status), and automatic checks after a merge (someone has to run `lapdog-ci checks` on the merged commit). When `cloud_ci_branches` is unset, Lapdog assumes the default branch has cloud CI and refuses to run there; setting `cloud_ci_branches: []` or listing only deploy branches lets Lapdog verify the default branch too.
 - **Already-Tested Commits:** Without local ref caching, amending a commit message or rebasing produces a new SHA and requires re-running the local checks. For the same SHA, the runner queries the GitHub API first and skips checks that already have a `success` Commit Status; `--force` runs every check anyway.
 - **Clean Tree Is Not a Clean Environment:** `git status --porcelain` ignores gitignored state (`node_modules`, build caches, `.env`) and local tool versions, so a local run can differ from a fresh checkout. We accept this; it is good enough for PRs, and main still runs on GitHub CI.
 - **Check List Drift:** `lapdog.yml` and the GitHub workflows that verify main are separate lists, so a PR can pass locally and still fail on main. This is a minor downside; main's CI catches it.
-- **Push Before Posting:** A Commit Status attaches to a commit SHA that GitHub already has, so the runner pushes before running any check. It pushes the current branch to its upstream (setting `origin/<branch>` as upstream if there is none) and never force-pushes. If the push is rejected, nothing runs and nothing is posted. It refuses to run on the default branch, because pushing there would bypass PR review. `--no-push` skips the push and instead refuses to run unless `HEAD` is already on GitHub. No PR is needed: if a PR is opened later with that commit as its head, the existing statuses appear in it.
+- **Push Before Posting:** A Commit Status attaches to a commit SHA that GitHub already has, so the runner pushes before running any check. It pushes the current branch to its upstream (setting `origin/<branch>` as upstream if there is none) and never force-pushes. If the push is rejected, nothing runs and nothing is posted. On branches listed in `cloud_ci_branches` (the default branch when unset), `lapdog-ci checks` refuses to run. When the default branch is not listed, `lapdog-ci checks` runs there without pushing (since a push may deploy) and stops if `HEAD` is not already on GitHub. `--no-push` skips the push and instead refuses to run unless `HEAD` is already on GitHub. No PR is needed: if a PR is opened later with that commit as its head, the existing statuses appear in it.
 
 ---
 

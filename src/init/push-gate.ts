@@ -1,5 +1,6 @@
 import { isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
+import { isCloudCiBranch } from "../lib/check-config.js";
 import type { CommandPorts } from "../lib/ports.js";
 
 export const GUARD_START = "# lapdog:pre-push-guard:start";
@@ -21,25 +22,57 @@ exit 1
 
 export const PRE_PUSH_GUARD = `${GUARD_START}
 if [ "\${1:-}" = "origin" ] && [ -z "\${LAPDOG_ALLOW_ORIGIN_PUSH:-}" ] && git config --get remote.lapdog.url >/dev/null 2>&1; then
-\t_lapdog_default=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo "origin/main")
-\t_lapdog_default="\${_lapdog_default#origin/}"
-\t_lapdog_blocked=0
-\twhile read -r _lapdog_lref _lapdog_lsha _lapdog_rref _lapdog_rsha; do
-\t\tif [ "\${_lapdog_lsha:-}" = "0000000000000000000000000000000000000000" ]; then
-\t\t\tcontinue
-\t\tfi
-\t\tcase "\${_lapdog_rref:-}" in
-\t\t\t"refs/heads/$_lapdog_default"|"refs/tags/"*|"") ;;
-\t\t\t*) _lapdog_blocked=1 ;;
-\t\tesac
-\tdone
-\tif [ "$_lapdog_blocked" = "1" ]; then
-\t\techo "error: push with 'git push' (or 'git push lapdog') so lapdog Checks run." >&2
+\t_lapdog_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+\t_lapdog_bin="\${LAPDOG_BIN:-$_lapdog_root/node_modules/.bin/lapdog-ci}"
+\tif [ ! -x "$_lapdog_bin" ]; then
+\t\techo "error: lapdog-ci not found in $_lapdog_root/node_modules/.bin; install lapdog in this repo" >&2
+\t\techo "To push to origin anyway: LAPDOG_ALLOW_ORIGIN_PUSH=1 git push origin ..." >&2
+\t\texit 1
+\tfi
+\tif ! "$_lapdog_bin" _pre-push-guard; then
 \t\techo "To push to origin anyway: LAPDOG_ALLOW_ORIGIN_PUSH=1 git push origin ..." >&2
 \t\texit 1
 \tfi
 fi
 ${GUARD_END}`;
+
+const ZERO_SHA = "0000000000000000000000000000000000000000";
+
+export function parsePrePushBranches(stdin: string): string[] {
+	const branches: string[] = [];
+	for (const line of stdin.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		const [, localSha, remoteRef] = trimmed.split(/\s+/);
+		if (!localSha || localSha === ZERO_SHA) continue;
+		if (remoteRef?.startsWith("refs/heads/")) {
+			branches.push(remoteRef.slice("refs/heads/".length));
+		}
+	}
+	return branches;
+}
+
+export async function runPrePushGuard(
+	stdin: string,
+	ports: CommandPorts,
+): Promise<number> {
+	const branches = parsePrePushBranches(stdin);
+	if (branches.length === 0) return 0;
+	const root = await ports.git.repositoryRoot(ports.cwd);
+	const { cloudCiBranches } = await ports.loadChecks(root);
+	const defaultBranch =
+		cloudCiBranches === undefined
+			? await ports.git.remoteDefaultBranch(root)
+			: undefined;
+	const blocked = branches.some(
+		(branch) => !isCloudCiBranch(branch, cloudCiBranches, defaultBranch),
+	);
+	if (!blocked) return 0;
+	ports.log(
+		"error: push with 'git push' (or 'git push lapdog') so lapdog Checks run.",
+	);
+	return 1;
+}
 
 function expandHome(path: string, home: string): string {
 	if (path === "~") return home;

@@ -52,13 +52,7 @@ async function loadPriorDiffs(
 
 export async function runChecks(options: Options, ports: CommandPorts) {
 	const info = await preflight(options, ports);
-	await ports.push(
-		info.branch,
-		options.noPush,
-		info.sha,
-		ports.log,
-		ports.signal,
-	);
+	await ports.push(info.branch, info.noPush, info.sha, ports.log, ports.signal);
 	ports.signal.throwIfAborted();
 	const state: RunState = {
 		phase: "running",

@@ -39,7 +39,7 @@ export async function readRepoContext(
 		git.currentBranch(root),
 		git.headCommit(root),
 		options?.defaultBranch
-			? git.remoteDefaultBranch(root, options.offline).catch(() => "main")
+			? git.remoteDefaultBranch(root, options.offline)
 			: undefined,
 	]);
 	return { root, repo, branch, defaultBranch, head };

@@ -23,16 +23,28 @@ export function currentBranch(cwd?: string): Promise<string> {
 	return git(["branch", "--show-current"], cwd);
 }
 
-export async function remoteDefaultBranch(cwd: string, offline?: boolean) {
+export async function remoteDefaultBranch(
+	cwd: string,
+	offline?: boolean,
+	remote = "origin",
+) {
+	if (!offline) {
+		try {
+			const refs = await git(["ls-remote", "--symref", remote, "HEAD"], cwd);
+			const branch = /^ref: refs\/heads\/([^\t]+)\tHEAD/m.exec(refs)?.[1];
+			if (branch) return branch;
+		} catch {
+			// Fall back to local refs/remotes/<remote>/HEAD only when offline.
+		}
+	}
 	try {
-		const ref = await git(["symbolic-ref", "refs/remotes/origin/HEAD"], cwd);
-		return ref.replace(/^refs\/remotes\/origin\//, "");
-	} catch (error) {
-		if (offline) throw error;
-		const refs = await git(["ls-remote", "--symref", "origin", "HEAD"], cwd);
-		const branch = /^ref: refs\/heads\/([^\t]+)\tHEAD/m.exec(refs)?.[1];
-		if (!branch) throw error;
-		return branch;
+		const ref = await git(["symbolic-ref", `refs/remotes/${remote}/HEAD`], cwd);
+		const prefix = `refs/remotes/${remote}/`;
+		return ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
+	} catch {
+		throw new Error(
+			`error: could not determine default branch of ${remote}; run git remote set-head ${remote} -a`,
+		);
 	}
 }
 
