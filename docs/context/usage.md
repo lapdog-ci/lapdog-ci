@@ -290,7 +290,7 @@ posted 4 Commit Statuses to 8d41e07; all 4 Checks passed
 
 ## Re-run on the same commit
 
-Signed in, `checks` and `run` look for earlier results in your Workspace’s Cloud Store. Signed out, they use the Local Store on this machine. A signed-in rerun cannot reuse a result that stayed local after `--no-upload` or a failed upload.
+Signed out, `checks` and `run` look for earlier results in the Local Store on this machine. Signed in, they use your Workspace’s Cloud Store, and the Local Store for any result the Cloud Store lacks, such as one kept local by `--no-upload`, a failed upload or a private repo without the GitHub App. Those are marked `only on this machine`. When both Stores have a result, the Cloud Store’s wins, even if the local one is newer. If the Cloud Store cannot be read, lapdog warns and uses the Local Store.
 
 Lapdog reuses the latest passing, failed, timed-out, or path-skipped result for each `lapdog/<check>` context on this commit. A blocked result is reusable while all named dependencies are still failed or blocked and none is scheduled to run. Pending and interrupted Checks and Checks with runner errors run again.
 

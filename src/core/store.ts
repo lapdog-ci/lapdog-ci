@@ -13,11 +13,15 @@ export type StoredRun = {
 	record: RunRecord;
 	hasLog: boolean;
 	url?: string;
+	/** Signed in, and the Cloud Store has no such result. */
+	localOnly?: boolean;
 };
 
 export type StoredCheck = CheckRecord & {
 	createdAt?: string;
 	uploader?: string;
+	/** Signed in, and the Cloud Store has no such result. */
+	localOnly?: boolean;
 };
 
 export type ScreenStoryImage = {
@@ -156,7 +160,9 @@ export interface Store {
 	latestRun(
 		commit: string,
 		name: string,
-	): Promise<{ id: string; record: RunRecord; url?: string } | undefined>;
+	): Promise<
+		Pick<StoredRun, "id" | "record" | "url" | "localOnly"> | undefined
+	>;
 	listRuns(commit: string): Promise<StoredRun[]>;
 	writeRun(input: WriteRunInput): Promise<WriteRunResult>;
 

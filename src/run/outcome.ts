@@ -29,9 +29,14 @@ export function summary(record: RunRecord, id: string) {
 	return `${resultLine(record)}\nrecorded ${id} for ${record.commit.slice(0, 7)}`;
 }
 
-export function reusedSummary(record: RunRecord, id: string, now: Date) {
+export function reusedSummary(
+	record: RunRecord,
+	id: string,
+	now: Date,
+	localOnly = false,
+) {
 	const age = elapsedSince(record.startedAt, now);
-	return `${resultLine(record)}  reused ${id}${age ? `, ${age}` : ""} at ${record.commit.slice(0, 7)}`;
+	return `${resultLine(record)}  reused ${id}${age ? `, ${age}` : ""} at ${record.commit.slice(0, 7)}${localOnly ? ", only on this machine" : ""}`;
 }
 
 export type Request = Pick<RunRecord, "command" | "commit" | "name">;

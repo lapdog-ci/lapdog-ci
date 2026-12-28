@@ -178,6 +178,19 @@ test.each([
 	},
 );
 
+test("says when a reused run is only on this machine", async () => {
+	const ports = fixture(record);
+	ports.store.latestRun.mockResolvedValue({
+		id: "abc",
+		record,
+		localOnly: true,
+	});
+	await run(ports, record.name, [], {});
+	expect(ports.log).toHaveBeenCalledWith(
+		expect.stringMatching(/reused abc, .* only on this machine$/),
+	);
+});
+
 test("reused --status always posts once", async () => {
 	const ports = fixture(record);
 	await expect(run(ports, record.name, [], { status: true })).resolves.toEqual(

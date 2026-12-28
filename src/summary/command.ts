@@ -17,6 +17,13 @@ export async function runSummary(
 		);
 	}
 	const checks = await commitChecks(sha, records, store);
+	const localOnly = [...records.checks, ...records.runs]
+		.filter((entry) => entry.localOnly)
+		.map((entry) => entry.name);
+	if (localOnly.length > 0)
+		ports.log(
+			`only on this machine, not in Lapdog Cloud: ${localOnly.join(", ")}`,
+		);
 	// No marker: nothing edits a pasted summary later. No screens: a fork Author
 	// cannot attach images, so `share --markdown` carries visual evidence.
 	ports.print(renderEmojiComment({ sha, checks }));

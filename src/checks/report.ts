@@ -42,11 +42,14 @@ function reuseNote(
 	result: Extract<Result, { status: "reused" }>,
 	now: Date,
 ): string {
-	if (result.stored.outcome.status === "blocked") return "reused";
-	const age = elapsedSince(result.stored.createdAt, now);
-	const author = result.stored.uploader && `by ${result.stored.uploader}`;
+	const { stored } = result;
+	const where = stored.localOnly && "only on this machine";
+	if (stored.outcome.status === "blocked")
+		return ["reused", where].filter(Boolean).join(", ");
+	const age = elapsedSince(stored.createdAt, now);
+	const author = stored.uploader && `by ${stored.uploader}`;
 	const provenance = [age, author].filter(Boolean).join(" ");
-	return provenance ? `reused, ${provenance}` : "reused";
+	return ["reused", provenance, where].filter(Boolean).join(", ");
 }
 
 export async function printFailurePreviews(

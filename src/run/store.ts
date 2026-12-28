@@ -9,6 +9,7 @@ export async function latestRecord(store: Store, commit: string, name: string) {
 			id: previous.id,
 			record: RunRecordSchema.parse(previous.record),
 			...(previous.url ? { url: previous.url } : {}),
+			...(previous.localOnly ? { localOnly: true } : {}),
 		}
 	);
 }

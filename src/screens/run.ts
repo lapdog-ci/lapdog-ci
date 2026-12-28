@@ -141,7 +141,7 @@ export async function runScreens(options: Options, ports: CommandPorts) {
 	});
 	if (written.uploadError) {
 		ports.log(
-			`warning: results not uploaded (${written.uploadError}); a signed-in rerun will not reuse them`,
+			`warning: results not uploaded (${written.uploadError}); they are only on this machine, and later commands use the Lapdog Cloud result if there is one`,
 		);
 	}
 
