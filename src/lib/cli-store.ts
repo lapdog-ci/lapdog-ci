@@ -1,7 +1,7 @@
 import { CloudStore } from "../cloud/cloud-store.js";
 import { describeError } from "../cloud/upload-transport.js";
 import type { GitHubRepo } from "../core/ports.js";
-import type { CheckRecord, RunRecord, StoredNotRun } from "../core/records.js";
+import type { CheckRecord, StoredNotRun } from "../core/records.js";
 import {
 	CloudStoreError,
 	type CommitRecords,
@@ -11,6 +11,7 @@ import {
 	type StoredLog,
 	type StoredRun,
 	type StoredScreens,
+	type TreeCheckResult,
 	type WriteChecksInput,
 	type WriteChecksResult,
 	type WriteRunInput,
@@ -62,11 +63,24 @@ export interface CLIStoreOptions {
 	cloudForSync?: (options: { apiUrl?: string; token?: string }) => Store;
 }
 
+type Loaded = {
+	records: CommitRecords;
+	/** False when signed out or when the Cloud Store could not be read. */
+	cloudRead: boolean;
+};
+
+const checkKey = (commit: string, name: string) => `check:${commit}:${name}`;
+const runKey = (commit: string, name: string) => `run:${commit}:${name}`;
+const screensKey = (commit: string) => `screens:${commit}`;
+
 export class CLIStore implements Store {
 	private readonly local: Store;
 	private readonly cloud: Store;
 	private readonly isLoggedIn: () => Promise<boolean>;
 	private readonly stderr: (line: string) => void;
+	private readonly loaded = new Map<string, Promise<Loaded>>();
+	private readonly notUploaded = new Set<string>();
+	private warnedCloudRead = false;
 	private readonly resolveSyncCloud: (options: {
 		apiUrl?: string;
 		token?: string;
@@ -80,22 +94,87 @@ export class CLIStore implements Store {
 		this.resolveSyncCloud = options.cloudForSync ?? (() => this.cloud);
 	}
 
-	private async readStore(): Promise<Store> {
-		if (await this.isLoggedIn()) {
-			return this.cloud;
+	private load(commit: string): Promise<Loaded> {
+		let loaded = this.loaded.get(commit);
+		if (!loaded) {
+			loaded = this.readStores(commit);
+			this.loaded.set(commit, loaded);
 		}
-		return this.local;
+		return loaded;
+	}
+
+	private async readStores(commit: string): Promise<Loaded> {
+		if (!(await this.isLoggedIn()))
+			return {
+				records: await this.local.readCommit(commit),
+				cloudRead: false,
+			};
+		const [local, cloud] = await Promise.all([
+			this.local.readCommit(commit),
+			this.cloud.readCommit(commit).catch((error) => {
+				if (!this.warnedCloudRead)
+					this.stderr(
+						`warning: could not read Lapdog Cloud (${describeError(error)}); using the results on this machine`,
+					);
+				this.warnedCloudRead = true;
+				return undefined;
+			}),
+		]);
+		if (!cloud) return { records: local, cloudRead: false };
+		const notRunJobs = new Set(cloud.notRun.map(({ job }) => job));
+		return {
+			cloudRead: true,
+			records: {
+				...cloud,
+				checks: this.fillGaps(cloud.checks, local.checks, (name) =>
+					checkKey(commit, name),
+				),
+				runs: this.fillGaps(cloud.runs, local.runs, (name) =>
+					runKey(commit, name),
+				),
+				notRun: [
+					...cloud.notRun,
+					...local.notRun.filter(({ job }) => !notRunJobs.has(job)),
+				],
+				screens: this.notUploaded.has(screensKey(commit))
+					? local.screens
+					: (cloud.screens ?? local.screens),
+			},
+		};
+	}
+
+	/** The cloud entry wins, except over one this process wrote and could not upload. */
+	private fillGaps<T extends { name: string }>(
+		cloud: T[],
+		local: T[],
+		key: (name: string) => string,
+	): T[] {
+		const kept = cloud.filter(({ name }) => !this.notUploaded.has(key(name)));
+		const names = new Set(kept.map(({ name }) => name));
+		return [
+			...kept,
+			...local
+				.filter(({ name }) => !names.has(name))
+				.map((entry) => ({ ...entry, localOnly: true })),
+		];
+	}
+
+	private wroteLocally(commit: string, keys: string[]) {
+		this.loaded.delete(commit);
+		for (const key of keys) this.notUploaded.add(key);
 	}
 
 	private async tryCloudWrite<
 		T extends { id?: string; url?: string; uploadError?: string },
 	>(
 		localResult: T,
+		keys: string[],
 		cloudWrite: () => Promise<{ id?: string; url?: string }>,
 		keepLocalId = false,
 	): Promise<T> {
 		try {
 			const cloudResult = await cloudWrite();
+			for (const key of keys) this.notUploaded.delete(key);
 			return {
 				...localResult,
 				...(cloudResult.id && !keepLocalId ? { id: cloudResult.id } : {}),
@@ -110,6 +189,7 @@ export class CLIStore implements Store {
 					return localResult;
 				}
 				if (error.code === "partial_upload") {
+					for (const key of keys) this.notUploaded.delete(key);
 					this.stderr(`warning: ${error.message}`);
 					return {
 						...localResult,
@@ -126,35 +206,77 @@ export class CLIStore implements Store {
 	async latestRun(
 		commit: string,
 		name: string,
-	): Promise<{ id: string; record: RunRecord } | undefined> {
-		return await (await this.readStore()).latestRun(commit, name);
+	): Promise<StoredRun | undefined> {
+		const { runs } = await this.readCommit(commit);
+		return runs.find((entry) => entry.name === name);
 	}
 
 	async listRuns(commit: string): Promise<StoredRun[]> {
-		return await (await this.readStore()).listRuns(commit);
+		return (await this.readCommit(commit)).runs;
 	}
 
 	async listChecks(
 		commit: string,
 	): Promise<{ checks: StoredCheck[]; notRun: StoredNotRun[] }> {
-		return await (await this.readStore()).listChecks(commit);
+		const { checks, notRun } = await this.readCommit(commit);
+		return { checks, notRun };
+	}
+
+	async latestChecksByTrees(
+		trees: readonly string[],
+	): Promise<TreeCheckResult[]> {
+		if (trees.length === 0) return [];
+		if (!(await this.isLoggedIn()))
+			return await this.local.latestChecksByTrees(trees);
+		const [local, cloud] = await Promise.all([
+			this.local.latestChecksByTrees(trees),
+			this.cloud.latestChecksByTrees(trees).catch((error) => {
+				if (!this.warnedCloudRead)
+					this.stderr(
+						`warning: could not read Lapdog Cloud (${describeError(error)}); using the results on this machine`,
+					);
+				this.warnedCloudRead = true;
+				return undefined;
+			}),
+		]);
+		if (!cloud) return local;
+		const merged = new Map(cloud.map((entry) => [entry.name, entry]));
+		for (const entry of local) {
+			const existing = merged.get(entry.name);
+			if (
+				!existing ||
+				trees.indexOf(entry.tree) < trees.indexOf(existing.tree)
+			) {
+				merged.set(entry.name, { ...entry, localOnly: true });
+			}
+		}
+		return [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
 	}
 
 	async readLog(target: LogTarget): Promise<StoredLog | undefined> {
-		return await (await this.readStore()).readLog(target);
+		const { records, cloudRead } = await this.load(target.commit);
+		const entry =
+			target.kind === "check"
+				? records.checks.find(({ name }) => name === target.name)
+				: records.runs.find(({ id }) => id === target.id);
+		const store = cloudRead && !entry?.localOnly ? this.cloud : this.local;
+		return await store.readLog(target);
 	}
 
 	async readScreens(commit: string): Promise<StoredScreens | undefined> {
-		return await (await this.readStore()).readScreens(commit);
+		return (await this.readCommit(commit)).screens;
 	}
 
 	async readCommit(commit: string): Promise<CommitRecords> {
-		return await (await this.readStore()).readCommit(commit);
+		return (await this.load(commit)).records;
 	}
 
 	async writeRun(input: WriteRunInput): Promise<WriteRunResult> {
 		const localResult = await this.local.writeRun(input);
 		const result: WriteRunResult = { id: localResult.id };
+		const { commit, name } = input.record;
+		const keys = [runKey(commit, name)];
+		this.wroteLocally(commit, keys);
 		if (input.noUpload) {
 			return result;
 		}
@@ -165,6 +287,7 @@ export class CLIStore implements Store {
 		};
 		return await this.tryCloudWrite(
 			result,
+			keys,
 			() => this.cloud.writeRun(upload),
 			true,
 		);
@@ -176,6 +299,8 @@ export class CLIStore implements Store {
 			...(localResult.id ? { id: localResult.id } : {}),
 			...(localResult.localPaths ? { localPaths: localResult.localPaths } : {}),
 		};
+		const keys = input.checks.map(({ name }) => checkKey(input.sha, name));
+		this.wroteLocally(input.sha, keys);
 		if (input.noUpload) {
 			return result;
 		}
@@ -183,7 +308,7 @@ export class CLIStore implements Store {
 			...input,
 			...(localResult.localPaths ? { localPaths: localResult.localPaths } : {}),
 		};
-		return await this.tryCloudWrite(result, () =>
+		return await this.tryCloudWrite(result, keys, () =>
 			this.cloud.writeChecks(upload),
 		);
 	}
@@ -193,10 +318,12 @@ export class CLIStore implements Store {
 		const result: WriteScreensResult = {
 			...(localResult.id ? { id: localResult.id } : {}),
 		};
+		const keys = [screensKey(input.headSha)];
+		this.wroteLocally(input.headSha, keys);
 		if (input.noUpload) {
 			return result;
 		}
-		return await this.tryCloudWrite(result, () =>
+		return await this.tryCloudWrite(result, keys, () =>
 			this.cloud.writeScreens(input),
 		);
 	}

@@ -159,7 +159,7 @@ test("blocking names all failed direct dependencies in depends_on order and prop
 	expect(turn.done).toBe(true);
 });
 
-test("a path-skipped Check stays skipped after its dependency fails", () => {
+test("a reused Check stays skipped after its dependency fails", () => {
 	const config = ConfigSchema.parse({
 		checks: [
 			{ name: "build", command: "build" },
@@ -171,10 +171,26 @@ test("a path-skipped Check stays skipped after its dependency fails", () => {
 			},
 		],
 	});
+	const headSha = "1".repeat(40);
+	const headTree = "a".repeat(40);
+	const prevSha = "2".repeat(40);
+	const prevTree = "b".repeat(40);
 	const plan = planRun(config.checks, {
 		force: false,
-		latest: new Map(),
-		changed: ["src/main.ts"],
+		headSha,
+		headTree,
+		latest: new Map([
+			[
+				"docs",
+				{
+					name: "docs",
+					sha: prevSha,
+					tree: prevTree,
+					outcome: { status: "passed", durationMs: 1000 },
+				},
+			],
+		]),
+		diffs: new Map([[prevTree, { changed: ["src/main.ts"] }]]),
 	});
 
 	let turn = start(plan.run, Number.POSITIVE_INFINITY);
@@ -188,7 +204,7 @@ test("a path-skipped Check stays skipped after its dependency fails", () => {
 	expect(turn.done).toBe(true);
 	expect(
 		plan.skipped.map(({ check, status }) => ({ name: check.name, status })),
-	).toEqual([{ name: "docs", status: "path-skipped" }]);
+	).toEqual([{ name: "docs", status: "reused" }]);
 });
 
 test("a Check that becomes ready during another pending post announces and starts once", () => {

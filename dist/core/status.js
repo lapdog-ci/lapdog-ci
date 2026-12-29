@@ -35,7 +35,7 @@ export function failedStatus(name, seconds, reason) {
 export function checkStatus(name, outcome) {
     if (outcome.status === "timed-out" && !outcome.incomplete)
         return failedStatus(name, Math.round(outcome.durationMs / 1000), "timeout");
-    const state = outcome.status === "passed" || outcome.status === "path-skipped"
+    const state = outcome.status === "passed"
         ? "success"
         : checkCompleted(outcome)
             ? "failure"
@@ -44,6 +44,16 @@ export function checkStatus(name, outcome) {
         context: statusContext(name),
         state,
         description: describeCheck(outcome),
+    };
+}
+export function reusedCheckStatus(name, fromSha, reason) {
+    const short = fromSha.slice(0, 7);
+    return {
+        context: statusContext(name),
+        state: "success",
+        description: reason === "same-tree"
+            ? `passed on ${short}; same tree`
+            : `passed on ${short}; no matching changes since`,
     };
 }
 // The one context a branch rule requires: Check names change, this doesn't.

@@ -1,6 +1,6 @@
 import { oc } from "@orpc/contract";
 import { z } from "zod";
-import { CommitRecordsOutputSchema, CreateChecksInputSchema, CreateRecordOutputSchema, CreateRunInputSchema, CreateScreensInputSchema, FinalizeInputSchema, FinalizeRecordOutputSchema, PresentCheckSchema, PresentRunSchema, PresentScreensSchema, RepoSchema, ShaSchema, } from "../core/records.js";
+import { CommitRecordsOutputSchema, CreateChecksInputSchema, CreateRecordOutputSchema, CreateRunInputSchema, CreateScreensInputSchema, FinalizeInputSchema, FinalizeRecordOutputSchema, LatestChecksByTreesInputSchema, LatestChecksByTreesOutputSchema, PresentCheckSchema, PresentRunSchema, PresentScreensSchema, RepoSchema, ShaSchema, } from "../core/records.js";
 const base = oc.errors({
     GONE: { status: 410 },
     TOO_MANY_REQUESTS: { status: 429 },
@@ -89,6 +89,13 @@ export const cloudContract = {
         })
             .input(FinalizeInputSchema)
             .output(FinalizeRecordOutputSchema),
+        latestByTrees: base
+            .route({
+            method: "POST",
+            path: "/checks/latest-by-trees",
+        })
+            .input(LatestChecksByTreesInputSchema)
+            .output(LatestChecksByTreesOutputSchema),
     },
     runs: {
         create: base

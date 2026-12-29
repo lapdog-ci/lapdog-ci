@@ -68,7 +68,7 @@ export async function makeRepo(
 		await mkdtemp(join(tmpdir(), "lapdog-remote-")),
 		"remote.git",
 	);
-	execFileSync("git", ["init", "-q", "--bare", remote]);
+	execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
 	execFileSync("git", ["init", "-q", "-b", branch, dir]);
 	git(["config", "user.email", "test@example.com"], dir);
 	git(["config", "user.name", "Test"], dir);
@@ -79,6 +79,10 @@ export async function makeRepo(
 	const origin = "https://github.com/example/lapdog-test.git";
 	git(["remote", "add", "origin", origin], dir);
 	git(["config", `url.${remote}.insteadOf`, origin], dir);
+	git(
+		["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+		dir,
+	);
 	const fakeBin = await fakeGh();
 	return {
 		dir,
@@ -187,7 +191,7 @@ export const deadPid = (pid: number) => {
 	}
 };
 
-export function allOutput(result: ReturnType<typeof runCli>) {
+export function allOutput(result: { stdout: string; stderr: string }) {
 	return `${result.stdout}${result.stderr}`;
 }
 

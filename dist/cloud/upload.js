@@ -83,6 +83,7 @@ export async function uploadChecks(params, deps = {}) {
                 create: () => client.checks.create({
                     repo: params.repo,
                     sha: params.sha,
+                    ...(params.tree ? { tree: params.tree } : {}),
                     branch: params.branch,
                     checks,
                     ...(params.notRun ? { notRun: params.notRun } : {}),

@@ -1,3 +1,4 @@
+import { cloudCiSkipMessage, isCloudCiBranch } from "../lib/check-config.js";
 export function parseHelperLine(line) {
     if (line === "")
         return { kind: "blank" };
@@ -52,7 +53,7 @@ export function parsePushRefspec(spec) {
     };
 }
 export function decidePushCheck(input) {
-    const { refspec, defaultBranch, headSha, pushedSha, dirty } = input;
+    const { refspec, cloudCiBranches, defaultBranch, headSha, pushedSha, dirty } = input;
     if (refspec.force) {
         return {
             action: "refuse",
@@ -65,8 +66,13 @@ export function decidePushCheck(input) {
     if (!refspec.dst.startsWith("refs/heads/")) {
         return { action: "skip", reason: "non-branch" };
     }
-    if (defaultBranch && refspec.dst === `refs/heads/${defaultBranch}`) {
-        return { action: "skip", reason: "default-branch" };
+    const targetBranch = refspec.dst.slice("refs/heads/".length);
+    if (isCloudCiBranch(targetBranch, cloudCiBranches, defaultBranch)) {
+        return {
+            action: "skip",
+            reason: "cloud-ci-branch",
+            message: cloudCiSkipMessage(targetBranch, cloudCiBranches),
+        };
     }
     if (!(pushedSha && headSha) || pushedSha !== headSha) {
         return {

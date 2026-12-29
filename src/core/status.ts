@@ -60,7 +60,7 @@ export function checkStatus(name: string, outcome: CheckOutcome): StatusPost {
 	if (outcome.status === "timed-out" && !outcome.incomplete)
 		return failedStatus(name, Math.round(outcome.durationMs / 1000), "timeout");
 	const state =
-		outcome.status === "passed" || outcome.status === "path-skipped"
+		outcome.status === "passed"
 			? "success"
 			: checkCompleted(outcome)
 				? "failure"
@@ -69,6 +69,22 @@ export function checkStatus(name: string, outcome: CheckOutcome): StatusPost {
 		context: statusContext(name),
 		state,
 		description: describeCheck(outcome),
+	};
+}
+
+export function reusedCheckStatus(
+	name: string,
+	fromSha: string,
+	reason: "same-tree" | "no-matching-changes",
+): StatusPost {
+	const short = fromSha.slice(0, 7);
+	return {
+		context: statusContext(name),
+		state: "success",
+		description:
+			reason === "same-tree"
+				? `passed on ${short}; same tree`
+				: `passed on ${short}; no matching changes since`,
 	};
 }
 

@@ -12,7 +12,7 @@ import * as gh from "./clis/gh.js";
 import * as git from "./clis/git.js";
 import { runNodeCli, runStorybookCommand } from "./clis/process.js";
 import { execute, runShellCheck, temporary } from "./execute.js";
-import { changedFiles, push } from "./git.js";
+import { push } from "./git.js";
 import { postStatus, publishStatus } from "./github.js";
 import { createLocalStore } from "./local-store.js";
 import { onPath } from "./on-path.js";
@@ -52,7 +52,6 @@ export function realPorts(signal, onInterrupt, options) {
         createCLIStore,
         createCloudClient,
         createLocalStore,
-        changedFiles,
         push,
         postStatus,
         publishStatus,

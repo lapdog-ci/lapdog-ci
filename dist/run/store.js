@@ -5,5 +5,6 @@ export async function latestRecord(store, commit, name) {
         id: previous.id,
         record: RunRecordSchema.parse(previous.record),
         ...(previous.url ? { url: previous.url } : {}),
+        ...(previous.localOnly ? { localOnly: true } : {}),
     });
 }

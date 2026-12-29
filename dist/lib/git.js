@@ -6,17 +6,6 @@ import { repoSlug as formatRepo, readGitHubRepo } from "./repo-context.js";
 export async function resolveGitDir(cwd = process.cwd()) {
     return git.resolveGitDir(cwd);
 }
-// Uses the merge base found by preflight's default-branch remote, without
-// fetching. A missing merge base means the caller must run every Check.
-export async function changedFiles(defaultBranch, cwd = process.cwd()) {
-    try {
-        const base = await git.mergeBaseWithOrigin(defaultBranch, cwd);
-        return await git.diffNames(base, cwd);
-    }
-    catch {
-        return undefined;
-    }
-}
 export async function repoSlug(cwd = process.cwd()) {
     return formatRepo(await readGitHubRepo(cwd));
 }

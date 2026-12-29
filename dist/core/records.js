@@ -2,6 +2,7 @@ import { z } from "zod";
 import { CheckOutcomeSchema, DurationSchema, ExitCodeSchema, RunOutcomeSchema, } from "./outcomes.js";
 export const MAX_LOG_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_REUSE_COMMITS = 50;
 export const CHECK_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const WORKFLOW_CHECK_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 export const CheckNameSchema = z
@@ -135,12 +136,26 @@ export const CreateCheckSchema = CheckRecordSchema.extend({
 export const CreateChecksInputSchema = z.object({
     repo: RepoSchema,
     sha: ShaSchema,
+    tree: ShaSchema.optional(),
     branch: z.string().min(1),
     checks: z
         .array(CreateCheckSchema)
         .min(1)
         .refine((checks) => new Set(checks.map((c) => c.name)).size === checks.length, { error: "Check names must be unique within a Run" }),
     notRun: NotRunInputSchema.optional(),
+});
+export const LatestChecksByTreesInputSchema = z.object({
+    repo: RepoSchema,
+    trees: z.array(ShaSchema).min(1).max(MAX_REUSE_COMMITS),
+});
+export const TreeCheckResultSchema = CheckRecordSchema.extend({
+    sha: ShaSchema,
+    tree: ShaSchema,
+    createdAt: z.iso.datetime(),
+    uploader: z.string().nullable(),
+});
+export const LatestChecksByTreesOutputSchema = z.object({
+    checks: z.array(TreeCheckResultSchema),
 });
 const bytes = z.number().int().nonnegative().optional();
 export const CreateScreensInputSchema = z.object({

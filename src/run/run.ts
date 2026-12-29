@@ -83,8 +83,8 @@ export async function run(
 		!options.force &&
 		(!given || sameCommand(given, previous.record.command))
 	) {
-		const { id, record } = previous;
-		ports.log(reusedSummary(record, id, ports.now()));
+		const { id, record, localOnly } = previous;
+		ports.log(reusedSummary(record, id, ports.now(), localOnly));
 		if (options.status) {
 			ports.signal.throwIfAborted();
 			await postResult(ports, record, previous.url);
@@ -157,7 +157,7 @@ async function recordRun(
 		});
 		if (written.uploadError)
 			ports.log(
-				`warning: results not uploaded (${written.uploadError}); a signed-in rerun will not reuse them`,
+				`warning: results not uploaded (${written.uploadError}); they are only on this machine, and later commands use the Lapdog Cloud result if there is one`,
 			);
 		id = written.id;
 		uploadedUrl = written.url;

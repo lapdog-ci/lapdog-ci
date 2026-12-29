@@ -3,7 +3,7 @@ export function configureScreens(command) {
     configureLock(command)
         .description("Compare Storybook screenshots and report changes on a pull request")
         .option("--head <ref>", "commit to compare", "HEAD")
-        .option("--base <ref>", "base commit (default: merge-base with origin's default branch)")
+        .option("--base <ref>", "base commit (default: merge-base with the PR's base branch, or origin's default branch with --dry-run)")
         .option("--storybook-config <path>", "tracked Storybook config file or directory", ".storybook")
         .option("--storybook-output <dir>", "static Storybook build directory", "storybook-static")
         .option("--install-command <command>", "dependency install command (empty to skip)", "npm ci")

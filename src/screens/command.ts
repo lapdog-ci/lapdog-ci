@@ -10,7 +10,7 @@ export function configureScreens(command: Command): void {
 		.option("--head <ref>", "commit to compare", "HEAD")
 		.option(
 			"--base <ref>",
-			"base commit (default: merge-base with origin's default branch)",
+			"base commit (default: merge-base with the PR's base branch, or origin's default branch with --dry-run)",
 		)
 		.option(
 			"--storybook-config <path>",

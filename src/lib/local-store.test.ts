@@ -341,3 +341,62 @@ test("a later write wins when two runs share a millisecond", async () => {
 	]);
 	await store.close();
 });
+
+test("latestChecksByTrees uses the tree index, picks earliest tree, and skips unfinished results", async () => {
+	const gitDir = folder();
+	const store = new LocalStore({ gitDir });
+	const tree1 = "1".repeat(40);
+	const tree2 = "2".repeat(40);
+
+	await store.writeChecks({
+		sha: sha1,
+		tree: tree1,
+		checks: [
+			{ name: "e2e", outcome: { status: "passed", durationMs: 1000 } },
+			{ name: "lint", outcome: { status: "passed", durationMs: 500 } },
+		],
+		logs: [],
+	});
+	await store.writeChecks({
+		sha: sha2,
+		tree: tree2,
+		checks: [
+			{
+				name: "e2e",
+				outcome: { status: "failed", durationMs: 2000, exitCode: 1 },
+			},
+			{
+				name: "lint",
+				outcome: { status: "error", durationMs: 0, reason: "boom" },
+			},
+		],
+		logs: [],
+	});
+
+	const found = await store.latestChecksByTrees([tree2, tree1]);
+	expect(found).toEqual([
+		expect.objectContaining({
+			name: "e2e",
+			sha: sha2,
+			tree: tree2,
+			outcome: { status: "failed", durationMs: 2000, exitCode: 1 },
+		}),
+		expect.objectContaining({
+			name: "lint",
+			sha: sha1,
+			tree: tree1,
+			outcome: { status: "passed", durationMs: 500 },
+		}),
+	]);
+
+	const db = await openDatabase(join(gitDir, "lapdog"));
+	const plan = await db.$client.execute({
+		sql: "EXPLAIN QUERY PLAN SELECT check_run.sha FROM check_run INNER JOIN check_result ON check_result.run_id = check_run.id WHERE check_run.tree IN (?, ?)",
+		args: [tree2, tree1],
+	});
+	const details = plan.rows.map((r) => String(r.detail)).join("\n");
+	expect(details).toContain("check_run_tree_idx");
+	expect(details).not.toMatch(/\bSCAN\s+check_run\b/i);
+	db.$client.close();
+	await store.close();
+});

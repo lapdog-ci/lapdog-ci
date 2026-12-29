@@ -38,12 +38,12 @@ export function commitChecks(
 		...records.checks.map(async (c) => ({
 			...checkStatus(c.name, c.outcome),
 			log:
-				c.outcome.status !== "passed" && c.outcome.status !== "path-skipped"
-					? await store
+				c.outcome.status === "passed"
+					? undefined
+					: await store
 							.readLog({ kind: "check", commit: sha, name: c.name })
 							.then((entry) => entry?.content)
-							.catch(() => undefined)
-					: undefined,
+							.catch(() => undefined),
 		})),
 		...records.runs.map(async (r) => ({
 			...runResultPost(r.record),
@@ -60,9 +60,14 @@ export function commitChecks(
 export async function buildPrComment(
 	sha: string,
 	store: Pick<Store, "readCommit" | "readLog">,
+	extraChecks: readonly CommentCheck[] = [],
 ): Promise<string> {
 	const records = await store.readCommit(sha);
 	const checks = await commitChecks(sha, records, store);
+	const seen = new Set(checks.map((c) => c.context));
+	for (const extra of extraChecks) {
+		if (!seen.has(extra.context)) checks.push(extra);
+	}
 
 	return renderEmojiComment({
 		sha,
@@ -78,12 +83,16 @@ export async function postPrComment(
 	repoSlugStr: string,
 	branch: string,
 	sha: string,
-	options: { pr?: number; store: Store },
+	options: {
+		pr?: number;
+		store: Store;
+		extraChecks?: readonly CommentCheck[];
+	},
 ): Promise<{ pr: number; url: string } | null> {
 	const repo = parseRepoSlug(repoSlugStr);
 	const pr = options.pr ?? (await findPullRequest(repo, branch));
 	if (!pr) return null;
-	const body = await buildPrComment(sha, options.store);
+	const body = await buildPrComment(sha, options.store, options.extraChecks);
 	const url = await upsertComment(repo, pr, body, LAPDOG_COMMENT_MARKER);
 	return { pr, url };
 }

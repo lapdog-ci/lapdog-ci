@@ -1,6 +1,6 @@
 import { checkCompleted, checkFailed, } from "../core/outcomes.js";
-import { checkStatus, interruptedStatus, statusContext, } from "../core/status.js";
-import { isPosted } from "./checks.js";
+import { checkStatus, interruptedStatus, reusedCheckStatus, statusContext, } from "../core/status.js";
+import { isPosted, } from "./checks.js";
 export function checkOutcome(result) {
     const durationMs = result.duration * 1000;
     if (result.timedOut) {
@@ -13,8 +13,6 @@ export function checkOutcome(result) {
     switch (result.status) {
         case "blocked":
             return { status: "blocked", blockedOn: result.blockedOn ?? [] };
-        case "path-skipped":
-            return { status: "path-skipped" };
         case "passed":
             return { status: "passed", durationMs };
         case "failed":
@@ -34,6 +32,7 @@ export function outcome(plan, results, sha, notRun = []) {
     const byName = new Map([...plan.skipped, ...results].map((result) => [result.check.name, result]));
     const ordered = plan.selected.flatMap((check) => byName.get(check.name) ?? []);
     const posted = ordered.filter(isPosted);
+    const carriedOver = ordered.filter((result) => result.status === "reused" && result.from !== undefined);
     const logs = posted.filter((result) => result.status === "passed" ||
         result.status === "failed" ||
         (result.status === "error" && result.log !== undefined));
@@ -45,7 +44,6 @@ export function outcome(plan, results, sha, notRun = []) {
     const errored = states.filter((outcome) => !checkCompleted(outcome)).length;
     const failures = states.filter(checkFailed).length;
     const passed = states.filter(({ status }) => status === "passed").length;
-    const pathSkipped = states.filter(({ status }) => status === "path-skipped").length;
     const countEntries = [
         ...(failures > 0
             ? [
@@ -53,17 +51,14 @@ export function outcome(plan, results, sha, notRun = []) {
                 [blocked, "blocked"],
                 [errored, "errored"],
             ]
-            : [
-                [passed, "passed"],
-                [pathSkipped, "path-skipped"],
-            ]),
+            : [[passed, "passed"]]),
         ...(notRun.length > 0 ? [[notRun.length, "not run"]] : []),
     ];
     const counts = countEntries
         .filter(([count]) => count > 0)
         .map(([count, label]) => `${count} ${label}`)
         .join(", ");
-    const noRunMessage = posted.length === 0
+    const noRunMessage = posted.length === 0 && carriedOver.length === 0
         ? plan.selected.length > 0
             ? `0 Checks run on ${sha.slice(0, 7)}; ${counts}. --force runs them again`
             : `0 Checks run on ${sha.slice(0, 7)}; ${counts}`
@@ -74,16 +69,13 @@ export function outcome(plan, results, sha, notRun = []) {
         logs,
         width: Math.max(0, ...plan.selected.map((check) => check.name.length), ...notRun.map((entry) => entry.job.length)),
         selected: plan.selected.length,
-        pathSkipped,
         notRunCount: notRun.length,
         failures,
-        checks: [
-            ...posted.filter((result) => result.status === "path-skipped"),
-            ...posted.filter((result) => result.status !== "path-skipped"),
-        ].map((result) => ({
+        checks: posted.map((result) => ({
             name: result.check.name,
             outcome: checkOutcome(result),
         })),
+        carriedOverPosts: carriedOver.map((result) => reusedCheckStatus(result.check.name, result.from.sha, result.from.reason)),
         message: noRunMessage,
         exitCode: failures > 0 ? 1 : 0,
     };
@@ -94,9 +86,7 @@ export function postingOutcome(run, repo, sha, { posted, pendingFailures, finalF
         : "";
     const totals = `${run.failures
         ? `${run.failures} of ${run.selected} Checks failed`
-        : run.pathSkipped > 0
-            ? `${run.selected - run.pathSkipped} passed, ${run.pathSkipped} skipped`
-            : `all ${run.selected} Checks passed`}${notRunSuffix}`;
+        : `all ${run.selected} Checks passed`}${notRunSuffix}`;
     return {
         message: posted > 0
             ? `\nposted ${posted} Commit Status${posted === 1 ? "" : "es"} to ${repo} ${sha.slice(0, 7)}; ${totals}`

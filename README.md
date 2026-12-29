@@ -5,7 +5,7 @@
 # Lapdog
 
 [![CI](https://github.com/lapdog-ci/lapdog-ci/actions/workflows/ci.yml/badge.svg)](https://github.com/lapdog-ci/lapdog-ci/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v3.2.0-blue)](https://github.com/lapdog-ci/lapdog-ci/releases)
+[![Release](https://img.shields.io/badge/release-v3.3.0-blue)](https://github.com/lapdog-ci/lapdog-ci/releases)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.12-brightgreen)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -28,15 +28,15 @@ Add it as a dev dependency, so the version is pinned in the project next to its 
 
 ```sh
 # pnpm
-pnpm add -D github:lapdog-ci/lapdog-ci#v3.2.0
+pnpm add -D github:lapdog-ci/lapdog-ci#v3.3.0
 pnpm exec lapdog-ci init
 
 # npm
-npm i -D github:lapdog-ci/lapdog-ci#v3.2.0
+npm i -D github:lapdog-ci/lapdog-ci#v3.3.0
 npx --no -- lapdog-ci init
 
 # bun
-bun add -D github:lapdog-ci/lapdog-ci#v3.2.0
+bun add -D github:lapdog-ci/lapdog-ci#v3.3.0
 bunx --no-install lapdog-ci init
 ```
 
@@ -44,10 +44,10 @@ bunx --no-install lapdog-ci init
 
 ```sh
 $ pnpm exec lapdog-ci --version   # or: npx --no -- lapdog-ci --version, bunx --no-install lapdog-ci --version
-3.2.0
+3.3.0
 ```
 
-For one-off runs use `npx github:lapdog-ci/lapdog-ci#v3.2.0 checks`, `pnpm dlx`, or `bunx`; pin a tag for repeatability, because `pnpm dlx` and `bunx` cache the moving `#release` ref.
+For one-off runs use `npx github:lapdog-ci/lapdog-ci#v3.3.0 checks`, `pnpm dlx`, or `bunx`; pin a tag for repeatability, because `pnpm dlx` and `bunx` cache the moving `#release` ref.
 
 `main` carries source only; installs come from the [`release`](https://github.com/lapdog-ci/lapdog-ci/tree/release) branch and its tags.
 
@@ -125,6 +125,7 @@ Checks are declared in `lapdog.yml` at the repository root, as a list:
 ```yaml
 timeout: 60 # seconds per Check; default 60
 jobs: 3 # Checks at once; default all at once
+cloud_ci_branches: [canary, production] # optional; default is GitHub's default branch; set [] if you have no cloud CI
 checks:
   - name: lint
     command: pnpm lint
@@ -153,7 +154,7 @@ Key design choices, one line each:
 - **Dependency-aware.** `depends_on` orders Checks; a failed dependency blocks its dependents (`blocked  depends on <names>`), and a Check that must run reruns its dependencies even if they already passed.
 - **One Run at a time.** A `flock` (default `~/.cache/lapdog.lock`; `$LAPDOG_LOCK`/`--lock` move it, `--no-lock` skips) makes concurrent Runs — two worktrees of the same repo, say — wait their turn; it releases on crash or SIGKILL.
 - **Interruptible.** SIGINT/SIGTERM/SIGHUP kills the running Checks, posts `error`/`interrupted` for the unfinished ones, and exits 130; results already posting stand.
-- **Trust, not enforcement.** Any Author with write access can post any status — this is a team-trust tool, which is why `main` stays on cloud CI.
+- **Trust, not enforcement.** Any Author with write access can post any status — this is a team-trust tool, which is why keeping cloud CI on long-lived branches is recommended. If you have no cloud CI, set `cloud_ci_branches: []` in `lapdog.yml` and note what you give up: no neutral machine (results depend on local tools and ignored files), no third-party proof, and no automatic post-merge check (run `git switch <default> && git pull && lapdog-ci checks` after merging). Pass `--up-to-date` to `lapdog-ci require` to require PRs to contain the latest base before merging.
 
 Full behavior — every option, the error table, exit codes — is specified in the [usage contract](docs/context/usage.md); the reasoning behind the architecture is in the [context doc](docs/context/base.md).
 

@@ -2,8 +2,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { and, desc, eq, getTableColumns, isNotNull, like, sql, } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNotNull, like, sql, } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
+import { CheckOutcomeSchema, pickLatestChecksByTrees, } from "../core/outcomes.js";
 import * as git from "./clis/git.js";
 import { stageFiles } from "./local-db/files.js";
 import { imageFile, notRunSchema, readCheck, readRun, readScreenRun, readStory, writeCheck, writeStory, } from "./local-db/mapping.js";
@@ -183,6 +184,38 @@ export class LocalStore {
         const content = await this.readLogFile(path);
         return content === undefined ? undefined : { content, localPath: path };
     }
+    async latestChecksByTrees(trees) {
+        if (trees.length === 0)
+            return [];
+        const db = await this.db;
+        const rows = await db
+            .select({
+            sha: checkRun.sha,
+            tree: checkRun.tree,
+            createdAt: checkRun.createdAt,
+            rowid: sql `${checkRun}.rowid`,
+            name: checkResult.name,
+            outcome: checkResult.outcome,
+        })
+            .from(checkRun)
+            .innerJoin(checkResult, eq(checkResult.runId, checkRun.id))
+            .where(inArray(checkRun.tree, [...trees]));
+        const parsed = rows.flatMap((row) => {
+            if (!row.tree)
+                return [];
+            const outcome = CheckOutcomeSchema.safeParse(row.outcome);
+            if (!outcome.success)
+                return [];
+            return [{ ...row, tree: row.tree, outcome: outcome.data }];
+        });
+        return pickLatestChecksByTrees(trees, parsed).map((row) => ({
+            sha: row.sha,
+            tree: row.tree,
+            name: row.name,
+            outcome: row.outcome,
+            createdAt: row.createdAt.toISOString(),
+        }));
+    }
     async writeChecks(input) {
         const db = await this.db;
         const id = randomUUID();
@@ -202,6 +235,7 @@ export class LocalStore {
             db.insert(checkRun).values({
                 id,
                 sha: input.sha,
+                tree: input.tree ?? null,
                 branch: input.branch ?? this.branch,
                 notRun: input.notRun,
             }),

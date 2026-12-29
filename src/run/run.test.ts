@@ -36,6 +36,7 @@ test("rejects unsupported record versions before replay", async () => {
 		listRuns: vi.fn().mockResolvedValue([]),
 		writeRun: vi.fn(),
 		listChecks: vi.fn().mockResolvedValue({ checks: [], notRun: [] }),
+		latestChecksByTrees: vi.fn().mockResolvedValue([]),
 		writeChecks: vi.fn(),
 		readScreens: vi.fn().mockResolvedValue(undefined),
 		writeScreens: vi.fn(),
@@ -76,6 +77,7 @@ function fixture(
 				},
 			),
 			listChecks: vi.fn().mockResolvedValue({ checks: [], notRun: [] }),
+			latestChecksByTrees: vi.fn().mockResolvedValue([]),
 			writeChecks: vi.fn().mockResolvedValue({}),
 			readScreens: vi.fn().mockResolvedValue(undefined),
 			writeScreens: vi.fn().mockResolvedValue({}),
@@ -177,6 +179,19 @@ test.each([
 		expect(ports.postStatus).not.toHaveBeenCalled();
 	},
 );
+
+test("says when a reused run is only on this machine", async () => {
+	const ports = fixture(record);
+	ports.store.latestRun.mockResolvedValue({
+		id: "abc",
+		record,
+		localOnly: true,
+	});
+	await run(ports, record.name, [], {});
+	expect(ports.log).toHaveBeenCalledWith(
+		expect.stringMatching(/reused abc, .* only on this machine$/),
+	);
+});
 
 test("reused --status always posts once", async () => {
 	const ports = fixture(record);

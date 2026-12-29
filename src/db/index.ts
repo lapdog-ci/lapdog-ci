@@ -17,6 +17,7 @@ export const artifactColumns = () => ({
 export const checkRunColumns = () => ({
 	id: text("id").primaryKey(),
 	sha: text("sha").notNull(),
+	tree: text("tree"),
 	notRun: text("not_run", { mode: "json" }).$type<{
 		workflowFile: string;
 		entries: Array<{ job: string; reason: string }>;

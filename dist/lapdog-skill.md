@@ -15,7 +15,7 @@ In a repo set up with `lapdog-ci init`, a plain `git push` pushes the current br
 Finish all of these after installing Lapdog, without waiting to be asked:
 
 1. Read `package.json` and every workflow in `.github/workflows` that runs on pull requests or pushes.
-2. Write `lapdog.yml` at the repository root, or complete the one already there. Add one Check for each command those jobs run to verify the code, including commands that are not `package.json` scripts. With no workflow, use the scripts that only verify, such as lint, type check, test, and build. Leave out dependency installs, and anything that cannot or should not run on this machine after each commit: deploys, publishes, and steps that need a CI secret. See [Add or change a Check](#add-or-change-a-check).
+2. Write `lapdog.yml` at the repository root, or complete the one already there. Add one Check for each command those jobs run to verify the code, including commands that are not `package.json` scripts. With no workflow, use the scripts that only verify, such as lint, type check, test, and build. Leave out dependency installs, and anything that cannot or should not run on this machine after each commit: deploys, publishes, and steps that need a CI secret. Set `cloud_ci_branches` to the long-lived branches whose workflows run tests on push, or `[]` if there are none (leave it unset if cloud CI verifies the default branch). If there is no cloud CI, recommend adding some and note the trade-off (no neutral machine, no third-party proof, no automatic post-merge check), without blocking setup. See [Add or change a Check](#add-or-change-a-check).
 3. Commit it with the other setup changes on a feature branch.
 4. Run `git push` (or `lapdog-ci checks`) and fix what fails until it exits 0.
 5. Open a pull request with `gh pr create --repo <owner>/<repo> --head <branch>`, taking `<owner>/<repo>` from `git config --get remote.origin.url`. Without `--repo`, `gh` targets a fork's parent. Pass this body with `--body-file`:
@@ -24,7 +24,7 @@ Finish all of these after installing Lapdog, without waiting to be asked:
    - Each `lapdog/<check>` status here ran on the author's own machine, not in cloud CI.
    - It is posted with the author's own `gh` login.
    - This is trust, not enforcement: anyone with write access can post any status.
-   - Keep cloud CI on the default branch.
+   - Cloud CI verifies: <list branches from `cloud_ci_branches`, or the default branch if unset, or "none (`cloud_ci_branches: []`; recommended to add cloud CI on long-lived branches)">.
    - Merging adds Lapdog's setup. It changes no branch rule.
    ```
 
@@ -38,6 +38,12 @@ git push
 ```
 
 Use a plain `git push` — do not specify `origin` on a feature branch (the `pre-push` guard refuses `git push origin` so Checks aren't bypassed). Exit 0 means every Check passed. Wait for the push to finish: it exits once every Check has finished or hit its timeout.
+
+After merging a pull request into a default branch that has no cloud CI (not listed in `cloud_ci_branches`), switch to it, pull, and run Checks on the merged commit:
+
+```sh
+git switch <default-branch> && git pull && lapdog-ci checks
+```
 
 ## Fix a failed Check
 
@@ -58,13 +64,15 @@ checks:
   - name: unit
     command: pnpm test
     depends_on: [lint] # optional; runs only after lint passes
-    run_if_changed: ["src/**"] # optional; runs only when a matching file changed
+    run_if_changed: ["src/**"] # optional; reuses an earlier pass when no matching file changed since
   - name: example
     command: pnpm install --frozen-lockfile && pnpm test
     copy: examples/app # optional; runs in a fresh copy of only this folder's committed files
 ```
 
 A `copy` Check runs outside the worktree; reach the repository's scripts through `$LAPDOG_ROOT`.
+
+Leave `run_if_changed` off end-to-end tests, or list the application code they depend on too: Lapdog reuses an earlier pass when no matching file changed, and cannot detect a breakage from an unlisted file.
 
 An invalid file exits 1 with one line per problem, each naming the fix.
 
@@ -97,7 +105,7 @@ Minutes or spending limit used up, or jobs waiting for a runner: run the same ve
 ## Gotchas
 
 - **Commit first.** The Run needs a Clean Tree: any uncommitted or untracked file stops it before anything runs.
-- **It pushes.** It pushes the current branch (never with force) and refuses to run on the default branch. Start on a feature branch: `git switch -c <branch>`.
+- **It pushes.** On a feature branch, `lapdog-ci checks` pushes the current branch (never with force). On branches listed in `cloud_ci_branches` (the default branch when unset), it refuses to run. When the default branch is not listed, `lapdog-ci checks` runs without pushing and stops if `HEAD` is not on GitHub yet.
 - **It posts with your `gh` login.** Run `gh auth login` once on the machine.
 - **Same commit, same results.** Final results on this SHA are reused, including failures. A reused failure still exits 1. Commit a fix or use `lapdog-ci checks --only <name> --force` to retry a Check and its dependencies.
 - **A killed Run leaves `running…`.** SIGKILL (tool aborts send it), a crash, or power loss cannot post `interrupted`, so the Check stays pending on GitHub. Run `lapdog-ci checks` again: pending Checks rerun. Never post Commit Statuses by hand.

@@ -6,10 +6,16 @@ import { runSummary } from "./command.js";
 test("prints the Emoji comment without the marker or screens", async () => {
 	const sha = "a".repeat(40);
 	const print = vi.fn();
+	const log = vi.fn();
 	const store = {
 		readCommit: async () => ({
 			checks: [
 				{ name: "lint", outcome: { status: "passed", durationMs: 4000 } },
+				{
+					name: "unit",
+					outcome: { status: "passed", durationMs: 4000 },
+					localOnly: true,
+				},
 			],
 			notRun: [],
 			runs: [],
@@ -38,6 +44,7 @@ test("prints the Emoji comment without the marker or screens", async () => {
 	const ports = {
 		cwd: "/repo",
 		print,
+		log,
 		git: { resolveCommit: async () => sha },
 		createCLIStore: async () => store,
 	} as unknown as CommandPorts;
@@ -49,4 +56,7 @@ test("prints the Emoji comment without the marker or screens", async () => {
 	expect(body).not.toContain(LAPDOG_COMMENT_MARKER);
 	expect(body).not.toContain("Button");
 	expect(body).not.toContain("user-attachments");
+	expect(log).toHaveBeenCalledExactlyOnceWith(
+		"only on this machine, not in Lapdog Cloud: unit",
+	);
 });

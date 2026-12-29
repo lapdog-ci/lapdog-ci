@@ -24,11 +24,16 @@ export class UncoveredRulesetError extends Error {}
 
 const ChecksSchema = z.array(z.looseObject({ context: z.string() }));
 
+export type RequireGateOptions = {
+	defaultBranch?: string;
+	upToDate?: boolean;
+};
+
 /**
  * The ruleset to save so the default branch requires the gate, or undefined
  * when `existing` already does. Other settings in `existing` are kept.
  */
-export function requireGate(existing?: unknown) {
+export function requireGate(existing?: unknown, options?: RequireGateOptions) {
 	const current =
 		existing === undefined
 			? {
@@ -41,7 +46,11 @@ export function requireGate(existing?: unknown) {
 			: RulesetSchema.parse(existing);
 	const { include, exclude } = current.conditions.ref_name;
 	const coversDefault = include.some(
-		(ref) => ref === "~DEFAULT_BRANCH" || ref === "~ALL",
+		(ref) =>
+			ref === "~DEFAULT_BRANCH" ||
+			ref === "~ALL" ||
+			(options?.defaultBranch !== undefined &&
+				ref === `refs/heads/${options.defaultBranch}`),
 	);
 	if (!coversDefault || exclude.length > 0)
 		throw new UncoveredRulesetError(
@@ -54,7 +63,11 @@ export function requireGate(existing?: unknown) {
 		rule?.parameters?.required_status_checks ?? [],
 	);
 	const required = checks.some(({ context }) => context === GATE_CONTEXT);
-	if (required && current.enforcement === "active") return undefined;
+	const alreadyStrict =
+		rule?.parameters?.strict_required_status_checks_policy === true;
+	const needsStrict = options?.upToDate === true && !alreadyStrict;
+	if (required && current.enforcement === "active" && !needsStrict)
+		return undefined;
 	return {
 		...current,
 		name: RULESET_NAME,
@@ -67,6 +80,9 @@ export function requireGate(existing?: unknown) {
 				parameters: {
 					strict_required_status_checks_policy: false,
 					...rule?.parameters,
+					...(options?.upToDate
+						? { strict_required_status_checks_policy: true }
+						: {}),
 					required_status_checks: required
 						? checks
 						: [...checks, { context: GATE_CONTEXT }],

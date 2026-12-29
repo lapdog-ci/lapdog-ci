@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RunRecord } from "../core/records.js";
 import { CloudStoreError, type Store } from "../core/store.js";
 import { CLIStore } from "./cli-store.js";
+import { LocalStore } from "./local-store.js";
+import { buildPrComment } from "./pr-comment.js";
 
 const sha = "a".repeat(40);
 const baseSha = "b".repeat(40);
@@ -22,6 +27,7 @@ function mockStore() {
 		listRuns: vi.fn<Store["listRuns"]>(),
 		writeRun: vi.fn<Store["writeRun"]>(),
 		listChecks: vi.fn<Store["listChecks"]>(),
+		latestChecksByTrees: vi.fn<Store["latestChecksByTrees"]>(),
 		writeChecks: vi.fn<Store["writeChecks"]>(),
 		readScreens: vi.fn<Store["readScreens"]>(),
 		writeScreens: vi.fn<Store["writeScreens"]>(),
@@ -30,58 +36,152 @@ function mockStore() {
 	} satisfies Store;
 }
 
+const empty = { checks: [], notRun: [], runs: [] };
+const lintLog = { kind: "check" as const, commit: sha, name: "lint" };
+
+function lint(status: "passed" | "failed") {
+	const outcome =
+		status === "passed"
+			? { status, durationMs: 1000 }
+			: { status, durationMs: 1000, exitCode: 1 };
+	return {
+		sha,
+		checks: [{ name: "lint", outcome }],
+		logs: [{ name: "lint", log: `lint ${status}` }],
+	};
+}
+
+function realLocal({ loggedIn = true } = {}) {
+	const gitDir = mkdtempSync(join(tmpdir(), "lapdog-cli-store-"));
+	const local = new LocalStore({ gitDir });
+	onTestFinished(async () => {
+		await local.close();
+		rmSync(gitDir, { force: true, recursive: true });
+	});
+	const cloud = mockStore();
+	const stderr = vi.fn();
+	const store = new CLIStore({
+		local,
+		cloud,
+		isLoggedIn: async () => loggedIn,
+		stderr,
+	});
+	return { store, local, cloud, stderr };
+}
+
 describe("CLIStore", () => {
-	it("when logged in, strictly reads from cloud and never falls back to local", async () => {
-		const local = mockStore();
-		const cloud = mockStore();
-		cloud.latestRun.mockResolvedValue({ id: "cloud-1", record: runRecord });
-		cloud.listChecks.mockRejectedValue(new Error("cloud offline"));
+	it("uses the Cloud Store's result when both Stores have one, even if the local one is newer", async () => {
+		const { store, local, cloud } = realLocal();
+		await local.writeChecks(lint("failed"));
+		await local.writeRun({ record: runRecord, files: [] });
+		const cloudRun = { ...runRecord, outcome: "failed" as const, exitCode: 1 };
 		cloud.readCommit.mockResolvedValue({
-			checks: [],
-			notRun: [],
-			runs: [],
+			...empty,
+			checks: [{ ...lint("passed").checks[0], uploader: "sam" }],
+			runs: [{ id: "cloud-1", name: "lint", record: cloudRun, hasLog: true }],
 		});
+		cloud.readLog.mockResolvedValue({ content: "cloud log" });
 
-		const store = new CLIStore({
-			local,
-			cloud,
-			isLoggedIn: async () => true,
-		});
-
-		expect(await store.latestRun(sha, "lint")).toEqual({
+		expect((await store.listChecks(sha)).checks).toEqual([
+			{ ...lint("passed").checks[0], uploader: "sam" },
+		]);
+		expect(await store.latestRun(sha, "lint")).toMatchObject({
 			id: "cloud-1",
-			record: runRecord,
+			record: cloudRun,
 		});
-		expect(local.latestRun).not.toHaveBeenCalled();
-
-		await expect(store.listChecks(sha)).rejects.toThrow("cloud offline");
-		expect(local.listChecks).not.toHaveBeenCalled();
-
-		await store.readCommit(sha);
-		expect(cloud.readCommit).toHaveBeenCalledWith(sha);
-		expect(local.readCommit).not.toHaveBeenCalled();
+		expect(await store.readLog(lintLog)).toEqual({ content: "cloud log" });
 	});
 
-	it("when logged out, strictly reads from local and never calls cloud", async () => {
-		const local = mockStore();
-		const cloud = mockStore();
-		local.latestRun.mockResolvedValue({ id: "local-1", record: runRecord });
-		local.readLog.mockResolvedValue({ content: "local log" });
+	it("fills gaps in the Cloud Store from the Local Store and marks them local only", async () => {
+		const { store, local, cloud } = realLocal();
+		await local.writeChecks(lint("failed"));
+		const { id } = await local.writeRun({ record: runRecord, files: [] });
+		const unit = {
+			name: "unit",
+			outcome: { status: "passed" as const, durationMs: 5 },
+		};
+		cloud.readCommit.mockResolvedValue({ ...empty, checks: [unit] });
 
-		const store = new CLIStore({
-			local,
-			cloud,
-			isLoggedIn: async () => false,
-		});
-
-		expect(await store.latestRun(sha, "lint")).toEqual({
-			id: "local-1",
+		expect((await store.listChecks(sha)).checks).toEqual([
+			unit,
+			expect.objectContaining({ ...lint("failed").checks[0], localOnly: true }),
+		]);
+		expect(await store.latestRun(sha, "lint")).toMatchObject({
+			id,
 			record: runRecord,
+			localOnly: true,
 		});
-		expect(
-			await store.readLog({ kind: "check", commit: sha, name: "lint" }),
-		).toEqual({ content: "local log" });
-		expect(cloud.latestRun).not.toHaveBeenCalled();
+		expect(await store.readLog(lintLog)).toMatchObject({
+			content: "lint failed",
+		});
+	});
+
+	it("puts a local-only result in the PR comment", async () => {
+		const { store, local, cloud } = realLocal();
+		await local.writeChecks(lint("failed"));
+		cloud.readCommit.mockResolvedValue(empty);
+
+		const body = await buildPrComment(sha, store);
+		expect(body).toContain("lapdog/lint");
+		expect(body).toContain("lint failed");
+	});
+
+	it("warns once and uses the Local Store when the Cloud Store cannot be read", async () => {
+		const { store, local, cloud, stderr } = realLocal();
+		await local.writeChecks(lint("failed"));
+		cloud.readCommit.mockRejectedValue(new Error("cloud offline"));
+
+		const { checks } = await store.listChecks(sha);
+		expect(checks).toMatchObject([lint("failed").checks[0]]);
+		expect(checks[0]).not.toHaveProperty("localOnly");
+		expect(await store.readLog(lintLog)).toMatchObject({
+			content: "lint failed",
+		});
+		expect(stderr.mock.calls).toEqual([
+			[
+				"warning: could not read Lapdog Cloud (cloud offline); using the results on this machine",
+			],
+		]);
+	});
+
+	it("reads back what this process wrote when the upload failed, not the older cloud result", async () => {
+		const { store, cloud } = realLocal();
+		cloud.readCommit.mockResolvedValue({
+			...empty,
+			checks: lint("passed").checks,
+		});
+		expect((await store.listChecks(sha)).checks).toEqual(lint("passed").checks);
+
+		cloud.writeChecks.mockRejectedValue(new Error("offline"));
+		await store.writeChecks(lint("failed"));
+
+		const body = await buildPrComment(sha, store);
+		expect(body).toContain("lint failed");
+	});
+
+	it("reads the Cloud Store again after an upload", async () => {
+		const { store, cloud } = realLocal();
+		cloud.readCommit.mockResolvedValueOnce(empty);
+		expect((await store.listChecks(sha)).checks).toEqual([]);
+
+		cloud.writeChecks.mockResolvedValue({ id: "cloud-checks-1" });
+		await store.writeChecks(lint("passed"));
+		const uploaded = { ...lint("passed").checks[0], uploader: "sam" };
+		cloud.readCommit.mockResolvedValue({ ...empty, checks: [uploaded] });
+		expect((await store.listChecks(sha)).checks).toEqual([uploaded]);
+	});
+
+	it("when logged out, reads from local and never calls cloud", async () => {
+		const { store, local, cloud } = realLocal({ loggedIn: false });
+		await local.writeChecks(lint("failed"));
+
+		const { checks } = await store.listChecks(sha);
+		expect(checks).toMatchObject([lint("failed").checks[0]]);
+		expect(checks[0]).not.toHaveProperty("localOnly");
+		expect(await store.readLog(lintLog)).toMatchObject({
+			content: "lint failed",
+		});
+		expect(cloud.readCommit).not.toHaveBeenCalled();
 		expect(cloud.readLog).not.toHaveBeenCalled();
 	});
 
@@ -342,5 +442,69 @@ describe("CLIStore", () => {
 				}),
 			}),
 		).rejects.toMatchObject({ code: "partial_upload" });
+	});
+
+	it("latestChecksByTrees merges cloud and local by tree rank, preferring cloud on ties", async () => {
+		const tree0 = "1".repeat(40);
+		const tree1 = "2".repeat(40);
+		const { store, local, cloud } = realLocal({ loggedIn: true });
+		await local.writeChecks({
+			sha,
+			tree: tree0,
+			checks: [
+				{
+					name: "local-closer",
+					outcome: { status: "passed", durationMs: 100 },
+				},
+				{
+					name: "same-tree",
+					outcome: { status: "failed", durationMs: 100, exitCode: 1 },
+				},
+			],
+			logs: [],
+		});
+		cloud.latestChecksByTrees.mockResolvedValue([
+			{
+				name: "local-closer",
+				sha: baseSha,
+				tree: tree1,
+				outcome: { status: "passed", durationMs: 500 },
+			},
+			{
+				name: "same-tree",
+				sha,
+				tree: tree0,
+				outcome: { status: "passed", durationMs: 500 },
+				uploader: "sam",
+			},
+			{
+				name: "cloud-only",
+				sha: baseSha,
+				tree: tree1,
+				outcome: { status: "passed", durationMs: 500 },
+				uploader: "sam",
+			},
+		]);
+
+		const results = await store.latestChecksByTrees([tree0, tree1]);
+		expect(results).toEqual([
+			expect.objectContaining({
+				name: "cloud-only",
+				tree: tree1,
+				uploader: "sam",
+			}),
+			expect.objectContaining({
+				name: "local-closer",
+				tree: tree0,
+				localOnly: true,
+			}),
+			expect.objectContaining({
+				name: "same-tree",
+				tree: tree0,
+				outcome: { status: "passed", durationMs: 500 },
+				uploader: "sam",
+			}),
+		]);
+		expect(results[2]?.localOnly).toBeUndefined();
 	});
 });

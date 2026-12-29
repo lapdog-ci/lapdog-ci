@@ -27,13 +27,15 @@ type BatchOptions = {
 	only?: string[];
 };
 
-async function resolveDefaultBranch(
-	realRemote: string,
+async function loadCloudCiBranches(
 	ports: CommandPorts,
-): Promise<string | undefined> {
-	const local = await ports.git.remoteHeadBranch(realRemote, ports.cwd);
-	if (local) return local;
-	return ports.git.remoteDefaultBranch(ports.cwd).catch(() => "main");
+): Promise<string[] | undefined> {
+	try {
+		const root = await ports.git.repositoryRoot(ports.cwd);
+		return (await ports.loadChecks(root)).cloudCiBranches;
+	} catch {
+		return undefined;
+	}
 }
 
 function applyOption(
@@ -79,16 +81,34 @@ async function handlePushSpec(
 		});
 	}
 
-	const defaultBranch = await resolveDefaultBranch(realRemote, ports);
+	if (refspec.src.length === 0 || !refspec.dst.startsWith("refs/heads/")) {
+		return formatPushReply(refspec.dst, { ok: true });
+	}
+
+	const cloudCiBranches = await loadCloudCiBranches(ports);
+	let defaultBranch: string | undefined;
+	if (cloudCiBranches === undefined) {
+		try {
+			defaultBranch = await ports.git.remoteDefaultBranch(
+				ports.cwd,
+				false,
+				realRemote,
+			);
+		} catch (error) {
+			const message = errorMessage(error);
+			ports.log(message);
+			return formatPushReply(refspec.dst, { ok: false, message });
+		}
+	}
+
 	const [headSha, pushedSha, dirtyStatus] = await Promise.all([
 		ports.git.headCommit(ports.cwd).catch(() => undefined),
-		refspec.src.length > 0
-			? ports.git.resolveCommit(ports.cwd, refspec.src).catch(() => undefined)
-			: Promise.resolve(undefined),
+		ports.git.resolveCommit(ports.cwd, refspec.src).catch(() => undefined),
 		ports.git.workingTreeStatus(ports.cwd).catch(() => ""),
 	]);
 	const decision = decidePushCheck({
 		refspec,
+		cloudCiBranches,
 		defaultBranch,
 		headSha,
 		pushedSha,

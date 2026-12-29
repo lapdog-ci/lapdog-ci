@@ -98,18 +98,22 @@ describe("lapdog CLI contract: logs, reuse, and --only", () => {
 			`commits/${repo.sha}/status`,
 		);
 	});
-	test("a failed signed-in read runs Checks even with a local pass and warns on failed upload", async () => {
+	test("a failed signed-in read warns and reuses the local pass; --force warns on failed upload", async () => {
 		const repo = await makeRepo();
 		expect(runChecks(repo).status).toBe(0);
-		const result = runChecks(repo, [], {
+		const env = {
 			LAPDOG_API_URL: "http://127.0.0.1:1",
 			LAPDOG_TOKEN: "test",
-		});
+		};
+		const result = runChecks(repo, [], env);
 		expect(result.status, result.stderr).toBe(0);
-		expect(result.stderr).toContain("could not read earlier results");
-		expect(result.stderr).toContain("running unit");
-		expect(result.stderr).toContain("results not uploaded");
-		expect(result.stdout).not.toContain("reused");
+		expect(result.stderr).toContain("could not read Lapdog Cloud");
+		expect(result.stderr).not.toContain("running unit");
+		expect(result.stdout).toContain("reused");
+		const forced = runChecks(repo, ["--force"], env);
+		expect(forced.status, forced.stderr).toBe(0);
+		expect(forced.stderr).toContain("running unit");
+		expect(forced.stderr).toContain("results not uploaded");
 	});
 	test("MC-06: --only runs and posts only the named Checks plus their dependencies", async () => {
 		const config =

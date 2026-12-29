@@ -54,6 +54,16 @@ const RunIfChangedSchema = z
     error: "each run_if_changed entry must be a non-empty glob",
 }), { error: "run_if_changed must be a non-empty list of globs" })
     .min(1, { error: "run_if_changed must contain at least one glob" });
+const CloudCiBranchesSchema = z.array(z
+    .string({
+    error: "each cloud_ci_branches entry must be a non-empty branch name",
+})
+    .trim()
+    .min(1, {
+    error: "each cloud_ci_branches entry must be a non-empty branch name",
+}), {
+    error: "cloud_ci_branches must be a list of branch names, e.g. cloud_ci_branches: [canary, production] or []",
+});
 const COPY_MESSAGE = "copy must be a folder path relative to the repository root, e.g. copy: packages/app";
 // A repository-relative folder, normalized to POSIX form without a leading
 // "./" or trailing "/". "." copies the whole tree. Absolute paths and ".."
@@ -154,10 +164,11 @@ function validateGraph(config, ctx) {
     for (const check of config.checks)
         visit(check.name);
 }
-const CONFIG_FIELDS = "lapdog.yml must be a map of timeout, jobs, and checks";
+const CONFIG_FIELDS = "lapdog.yml must be a map of timeout, jobs, cloud_ci_branches, and checks";
 const ConfigInputSchema = z.strictObject({
     timeout: TimeoutSchema.default(60),
     jobs: JobsSchema.optional(),
+    cloud_ci_branches: CloudCiBranchesSchema.optional(),
     checks: z
         .array(CheckSchema, {
         error: "checks must be a list; see usage.md for the list form",
@@ -167,11 +178,12 @@ const ConfigInputSchema = z.strictObject({
     }),
 }, {
     error: (issue) => issue.code === "unrecognized_keys"
-        ? unknownField(issue, "timeout, jobs, or checks")
+        ? unknownField(issue, "timeout, jobs, cloud_ci_branches, or checks")
         : CONFIG_FIELDS,
 });
 export const ConfigSchema = ConfigInputSchema.superRefine(validateGraph).transform((config) => ({
     jobs: config.jobs,
+    cloudCiBranches: config.cloud_ci_branches,
     checks: config.checks.map((check) => ({
         ...check,
         timeout: check.timeout ?? config.timeout,
@@ -180,6 +192,30 @@ export const ConfigSchema = ConfigInputSchema.superRefine(validateGraph).transfo
 }));
 function isRecord(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+export function isCloudCiBranch(branch, cloudCiBranches, defaultBranch) {
+    if (cloudCiBranches !== undefined)
+        return cloudCiBranches.includes(branch);
+    return defaultBranch !== undefined && branch === defaultBranch;
+}
+export function cloudCiSkipMessage(branch, cloudCiBranches) {
+    const base = `${branch}: cloud CI verifies this branch; not running Checks`;
+    if (cloudCiBranches !== undefined)
+        return base;
+    return `${base}\nNo cloud CI? Set cloud_ci_branches: [] in lapdog.yml`;
+}
+export function parseChecksYaml(text) {
+    let doc;
+    try {
+        doc = YAML.parse(text);
+    }
+    catch {
+        return undefined;
+    }
+    if (isRecord(doc) && isRecord(doc.checks))
+        return undefined;
+    const parsed = ConfigSchema.safeParse(doc);
+    return parsed.success ? parsed.data : undefined;
 }
 export async function loadChecks(cwd = process.cwd()) {
     let doc;

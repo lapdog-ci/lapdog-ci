@@ -1,6 +1,10 @@
 import { relative, resolve } from "node:path";
 import { UsageError } from "../core/command.js";
-import type { Check } from "../lib/check-config.js";
+import {
+	type Check,
+	cloudCiSkipMessage,
+	isCloudCiBranch,
+} from "../lib/check-config.js";
 import { dirtyTreeMessage } from "../lib/git.js";
 import type { CommandPorts } from "../lib/ports.js";
 import { repoSlug } from "../lib/repo-context.js";
@@ -61,10 +65,19 @@ export async function preflight(options: Options, ports: CommandPorts) {
 		throw new Error("could not resolve GitHub repository");
 	if (!branch)
 		throw new Error("switch to a branch before running lapdog-ci checks");
-	if (branch === defaultBranch)
-		throw new Error(
-			`error: on default branch ${defaultBranch}; run git switch -c <branch>, then lapdog-ci checks`,
-		);
+	let checks: Check[] = [];
+	let jobs: number | undefined;
+	let cloudCiBranches: string[] | undefined;
+	let workflow: WorkflowSource | undefined;
+	if (options.fromWorkflow === undefined) {
+		const config = await ports.loadChecks(root);
+		checks = config.checks;
+		jobs = config.jobs;
+		cloudCiBranches = config.cloudCiBranches;
+	}
+	if (isCloudCiBranch(branch, cloudCiBranches, defaultBranch)) {
+		throw new Error(`error: ${cloudCiSkipMessage(branch, cloudCiBranches)}`);
+	}
 	try {
 		await ports.gh.checkAuth();
 	} catch {
@@ -72,23 +85,20 @@ export async function preflight(options: Options, ports: CommandPorts) {
 			"error: no GitHub token; run gh auth login, then lapdog-ci checks",
 		);
 	}
-	let checks: Check[];
-	let jobs: number | undefined;
-	let workflow: WorkflowSource | undefined;
-	if (options.fromWorkflow === undefined) {
-		const config = await ports.loadChecks(root);
-		checks = config.checks;
-		jobs = config.jobs;
-	} else {
+	if (options.fromWorkflow !== undefined) {
 		workflow = await loadWorkflowSource(options.fromWorkflow, root, ports);
 		checks = workflow.scanned.checks;
 	}
-	if (options.noPush) {
+	const onDefaultBranch = branch === defaultBranch;
+	const noPush = options.noPush || onDefaultBranch;
+	if (noPush) {
 		try {
 			await ports.requirePushed(repo, sha);
 		} catch {
 			throw new Error(
-				`error: ${sha.slice(0, 7)} is not on GitHub; run lapdog-ci checks without --no-push`,
+				onDefaultBranch
+					? `error: ${sha.slice(0, 7)} is not on GitHub; run git push`
+					: `error: ${sha.slice(0, 7)} is not on GitHub; run lapdog-ci checks without --no-push`,
 			);
 		}
 	}
@@ -99,6 +109,7 @@ export async function preflight(options: Options, ports: CommandPorts) {
 		workflow,
 		branch,
 		defaultBranch,
+		noPush,
 		sha,
 		root,
 		repo,

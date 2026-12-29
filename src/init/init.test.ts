@@ -5,7 +5,9 @@ import { INSTRUCTION_LINE, init, SETUP_PROMPT } from "./init.js";
 import {
 	GUARD_START,
 	mergePrePushHook,
+	parsePrePushBranches,
 	resolveHooksDir,
+	runPrePushGuard,
 	SHIM_SCRIPT,
 } from "./push-gate.js";
 
@@ -118,6 +120,53 @@ describe("push gate hooks", () => {
 		const second = mergePrePushHook(first.content);
 		expect(second.changed).toBe(false);
 		expect(second.content).toBe(first.content);
+	});
+
+	test("parsePrePushBranches ignores deletions and tags", () => {
+		const stdin = [
+			"refs/heads/feat 1111111111111111111111111111111111111111 refs/heads/canary 2222222222222222222222222222222222222222",
+			"(delete) 0000000000000000000000000000000000000000 refs/heads/old 3333333333333333333333333333333333333333",
+			"refs/tags/v1 4444444444444444444444444444444444444444 refs/tags/v1 0000000000000000000000000000000000000000",
+		].join("\n");
+		expect(parsePrePushBranches(stdin)).toEqual(["canary"]);
+	});
+
+	test("runPrePushGuard allows cloud_ci_branches and blocks others", async () => {
+		const makeGuardPorts = (
+			cloudCiBranches: string[] | undefined,
+			defaultBranch = "staging",
+		) =>
+			({
+				cwd: "/repo",
+				log: () => undefined,
+				loadChecks: async () => ({ checks: [], cloudCiBranches }),
+				git: {
+					repositoryRoot: async () => "/repo",
+					remoteDefaultBranch: async () => defaultBranch,
+				},
+			}) as unknown as CommandPorts;
+
+		const line = (remoteBranch: string) =>
+			`refs/heads/staging 1111111111111111111111111111111111111111 refs/heads/${remoteBranch} 0000000000000000000000000000000000000000\n`;
+
+		expect(
+			await runPrePushGuard(
+				line("canary"),
+				makeGuardPorts(["canary", "production"]),
+			),
+		).toBe(0);
+		expect(
+			await runPrePushGuard(
+				line("staging"),
+				makeGuardPorts(["canary", "production"]),
+			),
+		).toBe(1);
+		expect(
+			await runPrePushGuard(line("main"), makeGuardPorts([], "main")),
+		).toBe(1);
+		expect(
+			await runPrePushGuard(line("main"), makeGuardPorts(undefined, "main")),
+		).toBe(0);
 	});
 });
 

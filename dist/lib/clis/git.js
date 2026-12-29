@@ -12,31 +12,47 @@ export function workingTreeStatus(cwd = process.cwd()) {
 export function currentBranch(cwd) {
     return git(["branch", "--show-current"], cwd);
 }
-export async function remoteDefaultBranch(cwd, offline) {
-    try {
-        const ref = await git(["symbolic-ref", "refs/remotes/origin/HEAD"], cwd);
-        return ref.replace(/^refs\/remotes\/origin\//, "");
+export async function remoteDefaultBranch(cwd, offline, remote = "origin") {
+    if (!offline) {
+        try {
+            const refs = await git(["ls-remote", "--symref", remote, "HEAD"], cwd);
+            const branch = /^ref: refs\/heads\/([^\t]+)\tHEAD/m.exec(refs)?.[1];
+            if (branch)
+                return branch;
+        }
+        catch {
+            // Fall back to local refs/remotes/<remote>/HEAD only when offline.
+        }
     }
-    catch (error) {
-        if (offline)
-            throw error;
-        const refs = await git(["ls-remote", "--symref", "origin", "HEAD"], cwd);
-        const branch = /^ref: refs\/heads\/([^\t]+)\tHEAD/m.exec(refs)?.[1];
-        if (!branch)
-            throw error;
-        return branch;
+    try {
+        const ref = await git(["symbolic-ref", `refs/remotes/${remote}/HEAD`], cwd);
+        const prefix = `refs/remotes/${remote}/`;
+        return ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
+    }
+    catch {
+        throw new Error(`error: could not determine default branch of ${remote}; run git remote set-head ${remote} -a`);
     }
 }
 export function headCommit(cwd) {
     return git(["rev-parse", "HEAD"], cwd);
 }
-export function mergeBaseWithOrigin(branch, cwd) {
-    return git(["merge-base", `origin/${branch}`, "HEAD"], cwd);
-}
-export async function diffNames(base, cwd) {
-    return (await git(["diff", "--name-only", base, "HEAD"], cwd))
+export async function recentCommits(cwd, limit) {
+    const output = await git(["log", "--topo-order", "-n", String(limit), "--format=%H %T", "HEAD"], cwd);
+    return output
         .split("\n")
-        .filter(Boolean);
+        .filter(Boolean)
+        .flatMap((line) => {
+        const [sha, tree] = line.split(" ");
+        return sha && tree ? [{ sha, tree }] : [];
+    });
+}
+export async function showFile(cwd, tree, path) {
+    try {
+        return await git(["show", `${tree}:${path}`], cwd);
+    }
+    catch {
+        return undefined;
+    }
 }
 // The configured URL, not `git remote get-url`: an insteadOf rewrite changes
 // transport only and must not change which GitHub repo lapdog acts on.

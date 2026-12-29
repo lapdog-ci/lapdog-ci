@@ -118,7 +118,7 @@ describe("decidePushCheck", () => {
 		).toEqual({ action: "skip", reason: "non-branch" });
 	});
 
-	test("skips the default branch", () => {
+	test("skips the default branch when cloud_ci_branches is unset", () => {
 		expect(
 			decidePushCheck({
 				refspec: parsePushRefspec("refs/heads/main:refs/heads/main"),
@@ -127,7 +127,52 @@ describe("decidePushCheck", () => {
 				pushedSha: sha,
 				dirty: false,
 			}),
-		).toEqual({ action: "skip", reason: "default-branch" });
+		).toEqual({
+			action: "skip",
+			reason: "cloud-ci-branch",
+			message:
+				"main: cloud CI verifies this branch; not running Checks\nNo cloud CI? Set cloud_ci_branches: [] in lapdog.yml",
+		});
+	});
+
+	test("runs on the default branch when cloud_ci_branches is empty", () => {
+		expect(
+			decidePushCheck({
+				refspec: parsePushRefspec("refs/heads/main:refs/heads/main"),
+				cloudCiBranches: [],
+				defaultBranch: "main",
+				headSha: sha,
+				pushedSha: sha,
+				dirty: false,
+			}),
+		).toEqual({ action: "run" });
+	});
+
+	test("skips listed cloud_ci_branches and runs on unlisted default branch", () => {
+		expect(
+			decidePushCheck({
+				refspec: parsePushRefspec("refs/heads/staging:refs/heads/production"),
+				cloudCiBranches: ["canary", "production"],
+				defaultBranch: "staging",
+				headSha: sha,
+				pushedSha: sha,
+				dirty: false,
+			}),
+		).toEqual({
+			action: "skip",
+			reason: "cloud-ci-branch",
+			message: "production: cloud CI verifies this branch; not running Checks",
+		});
+		expect(
+			decidePushCheck({
+				refspec: parsePushRefspec("refs/heads/staging:refs/heads/staging"),
+				cloudCiBranches: ["canary", "production"],
+				defaultBranch: "staging",
+				headSha: sha,
+				pushedSha: sha,
+				dirty: false,
+			}),
+		).toEqual({ action: "run" });
 	});
 
 	test("skips when pushed commit is not HEAD", () => {

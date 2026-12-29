@@ -146,6 +146,28 @@ export class CloudStore {
         const { checks, notRun } = await this.readCommit(commit);
         return { checks, notRun };
     }
+    async latestChecksByTrees(trees) {
+        const valid = trees.filter((tree) => ShaSchema.safeParse(tree).success);
+        if (valid.length === 0)
+            return [];
+        const context = await this.resolveRepoContext?.();
+        if (!context) {
+            throw new Error("cannot read from CloudStore without a GitHub repository context");
+        }
+        const { client } = await this.readClient();
+        const { checks } = await client.checks.latestByTrees({
+            repo: context.repo,
+            trees: valid,
+        });
+        return checks.map((c) => ({
+            sha: c.sha,
+            tree: c.tree,
+            name: c.name,
+            outcome: c.outcome,
+            createdAt: c.createdAt,
+            uploader: c.uploader ?? undefined,
+        }));
+    }
     async readLog(target) {
         const key = target.kind === "check"
             ? `${target.commit}:${target.name}`
@@ -225,6 +247,7 @@ export class CloudStore {
         const uploaded = await uploadChecks({
             repo,
             sha: input.sha,
+            tree: input.tree,
             branch,
             checks: input.checks,
             logs: input.logs.map((entry) => ({

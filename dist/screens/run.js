@@ -43,10 +43,9 @@ export async function runScreens(options, ports) {
         selector: options.storySelector,
     };
     const watch = options.watch.map((path) => repositoryPath(path) + (path.endsWith("/") ? "/" : ""));
-    const { context, base, head } = await resolveComparison(options, ports);
+    const { context, base, head, pr } = await resolveComparison(options, ports, log);
     const { root: repo, branch, repo: github } = context;
     log(`base ${base.slice(0, 7)} → head ${head.slice(0, 7)}`);
-    const pr = await resolvePullRequest(options.pr, context, head, ports);
     const commonDir = resolve(repo, await git.commonDir(repo));
     const cache = join(ports.platform.homedir(), ".cache/lapdog", "screens", hash(commonDir), hash(JSON.stringify(storybook)));
     const outDir = options.out ??
@@ -87,7 +86,7 @@ export async function runScreens(options, ports) {
         noUpload: Boolean(options.noUpload),
     });
     if (written.uploadError) {
-        ports.log(`warning: results not uploaded (${written.uploadError}); a signed-in rerun will not reuse them`);
+        ports.log(`warning: results not uploaded (${written.uploadError}); they are only on this machine, and later commands use the Lapdog Cloud result if there is one`);
     }
     signal.throwIfAborted();
     const comment = await ports.postPrComment(repoSlug(github), branch, head, {
@@ -97,40 +96,83 @@ export async function runScreens(options, ports) {
     if (comment)
         log(`comment: ${comment.url}`);
 }
-async function resolveComparison(options, ports) {
+export async function resolveComparison(options, ports, log = () => undefined) {
     const { git, signal } = ports;
     const context = await ports.repoContext({
         github: !options.dryRun,
-        defaultBranch: !options.base,
+        defaultBranch: Boolean(options.dryRun && !options.base),
         offline: options.dryRun,
     });
-    const { root: repo, defaultBranch } = context;
+    const { root: repo, branch, defaultBranch, repo: github } = context;
     signal.throwIfAborted();
-    if (defaultBranch && !options.dryRun)
-        await git.fetchOriginBranch(repo, defaultBranch);
     const head = options.head === "HEAD"
         ? context.head
         : await git.resolveCommit(repo, options.head);
-    const base = options.base
-        ? await git.resolveCommit(repo, options.base)
-        : await git.mergeBase(repo, `origin/${defaultBranch}`, head);
-    return { context, base, head };
+    if (options.dryRun || !github) {
+        const baseBranch = defaultBranch ?? "main";
+        const base = options.base
+            ? await git.resolveCommit(repo, options.base)
+            : await git.mergeBase(repo, `origin/${baseBranch}`, head);
+        log(options.base
+            ? `comparing with ${options.base}`
+            : `comparing with ${baseBranch} (default branch, --dry-run)`);
+        return { context, base, head, pr: undefined };
+    }
+    const { pr, baseBranch } = await resolvePullRequest(options, github, branch, head, ports);
+    signal.throwIfAborted();
+    if (options.base) {
+        const base = await git.resolveCommit(repo, options.base);
+        log(`comparing with ${options.base} (PR #${pr})`);
+        return { context, base, head, pr };
+    }
+    await git.fetchOriginBranch(repo, baseBranch);
+    signal.throwIfAborted();
+    const base = await git.mergeBase(repo, `origin/${baseBranch}`, head);
+    log(`comparing with ${baseBranch} (PR #${pr})`);
+    return { context, base, head, pr };
 }
-async function resolvePullRequest(requested, { repo: github, branch }, head, ports) {
-    if (!github)
-        return undefined;
-    if (!(branch || requested))
+function lookupReason(error) {
+    return ((error instanceof Error &&
+        "stderr" in error &&
+        typeof error.stderr === "string" &&
+        error.stderr.trim()) ||
+        (error instanceof Error ? error.message : String(error)));
+}
+async function resolvePullRequest(options, github, branch, head, ports) {
+    if (!(branch || options.pr))
         throw new Error("switch to a branch or pass --pr when publishing screens");
+    const requestedPr = options.pr === undefined ? undefined : Number(options.pr);
+    if (requestedPr !== undefined &&
+        (!Number.isSafeInteger(requestedPr) || requestedPr < 1))
+        throw new Error(`invalid PR number "${options.pr}"; pass a positive integer to --pr`);
     await ports.requirePushed(github, head).catch(() => {
         throw new Error(`push ${head.slice(0, 7)} to GitHub before publishing screens`);
     });
     ports.signal.throwIfAborted();
-    const pr = requested
-        ? Number(requested)
-        : await ports.gh.findPullRequest(github, branch);
-    if (!(pr && Number.isSafeInteger(pr)) || pr < 1)
-        throw new Error(`no valid PR number for ${branch}; open one or pass --pr`);
-    return pr;
+    if (requestedPr !== undefined) {
+        if (options.base)
+            return { pr: requestedPr, baseBranch: "" };
+        const pr = await ports.gh
+            .readPullRequest(github, requestedPr)
+            .catch((error) => {
+            throw new Error(`could not look up PR #${requestedPr} on GitHub (${lookupReason(error)}); check --pr or pass --base <ref>`);
+        });
+        return { pr: pr.number, baseBranch: pr.base };
+    }
+    const prs = await ports.gh
+        .findOpenPullRequests(github, branch)
+        .catch((error) => {
+        throw new Error(`could not look up open PRs for ${branch} on GitHub (${lookupReason(error)}); run gh auth login or pass --pr <number> and --base <ref>`);
+    });
+    if (prs.length === 0)
+        throw new Error(`no open PR for ${branch}; open one or pass --pr`);
+    if (options.base)
+        return { pr: prs[0].number, baseBranch: "" };
+    if (new Set(prs.map((pr) => pr.base)).size > 1) {
+        const list = prs.map((pr) => `#${pr.number} (${pr.base})`).join(", ");
+        throw new Error(`open PRs for ${branch} target different bases (${list}); pass --pr <number> or --base <ref>`);
+    }
+    return { pr: prs[0].number, baseBranch: prs[0].base };
 }
 async function captureComparison(comparison, ports, log) {
     const { repo, storybook, base, head, watch } = comparison;

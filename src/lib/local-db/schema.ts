@@ -12,7 +12,10 @@ export const artifact = sqliteTable("artifact", artifactColumns());
 export const checkRun = sqliteTable(
 	"check_run",
 	{ ...checkRunColumns(), branch: text("branch") },
-	(t) => [index("check_run_sha_idx").on(t.sha, t.createdAt)],
+	(t) => [
+		index("check_run_sha_idx").on(t.sha, t.createdAt),
+		index("check_run_tree_idx").on(t.tree),
+	],
 );
 export const checkResult = sqliteTable(
 	"check_result",

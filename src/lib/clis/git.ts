@@ -23,16 +23,28 @@ export function currentBranch(cwd?: string): Promise<string> {
 	return git(["branch", "--show-current"], cwd);
 }
 
-export async function remoteDefaultBranch(cwd: string, offline?: boolean) {
+export async function remoteDefaultBranch(
+	cwd: string,
+	offline?: boolean,
+	remote = "origin",
+) {
+	if (!offline) {
+		try {
+			const refs = await git(["ls-remote", "--symref", remote, "HEAD"], cwd);
+			const branch = /^ref: refs\/heads\/([^\t]+)\tHEAD/m.exec(refs)?.[1];
+			if (branch) return branch;
+		} catch {
+			// Fall back to local refs/remotes/<remote>/HEAD only when offline.
+		}
+	}
 	try {
-		const ref = await git(["symbolic-ref", "refs/remotes/origin/HEAD"], cwd);
-		return ref.replace(/^refs\/remotes\/origin\//, "");
-	} catch (error) {
-		if (offline) throw error;
-		const refs = await git(["ls-remote", "--symref", "origin", "HEAD"], cwd);
-		const branch = /^ref: refs\/heads\/([^\t]+)\tHEAD/m.exec(refs)?.[1];
-		if (!branch) throw error;
-		return branch;
+		const ref = await git(["symbolic-ref", `refs/remotes/${remote}/HEAD`], cwd);
+		const prefix = `refs/remotes/${remote}/`;
+		return ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
+	} catch {
+		throw new Error(
+			`error: could not determine default branch of ${remote}; run git remote set-head ${remote} -a`,
+		);
 	}
 }
 
@@ -40,17 +52,33 @@ export function headCommit(cwd?: string): Promise<string> {
 	return git(["rev-parse", "HEAD"], cwd);
 }
 
-export function mergeBaseWithOrigin(
-	branch: string,
+export async function recentCommits(
 	cwd: string,
-): Promise<string> {
-	return git(["merge-base", `origin/${branch}`, "HEAD"], cwd);
+	limit: number,
+): Promise<Array<{ sha: string; tree: string }>> {
+	const output = await git(
+		["log", "--topo-order", "-n", String(limit), "--format=%H %T", "HEAD"],
+		cwd,
+	);
+	return output
+		.split("\n")
+		.filter(Boolean)
+		.flatMap((line) => {
+			const [sha, tree] = line.split(" ");
+			return sha && tree ? [{ sha, tree }] : [];
+		});
 }
 
-export async function diffNames(base: string, cwd: string): Promise<string[]> {
-	return (await git(["diff", "--name-only", base, "HEAD"], cwd))
-		.split("\n")
-		.filter(Boolean);
+export async function showFile(
+	cwd: string,
+	tree: string,
+	path: string,
+): Promise<string | undefined> {
+	try {
+		return await git(["show", `${tree}:${path}`], cwd);
+	} catch {
+		return undefined;
+	}
 }
 
 // The configured URL, not `git remote get-url`: an insteadOf rewrite changes

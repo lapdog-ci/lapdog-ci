@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { CheckOutcome } from "../core/outcomes.js";
 import { gateStatus } from "../core/status.js";
+import type { CommandPorts } from "../lib/ports.js";
+import { requireChecks } from "./require.js";
 import { requireGate } from "./ruleset.js";
 
 const passed = { status: "passed", durationMs: 1000 } as const;
@@ -10,11 +12,11 @@ describe("gateStatus", () => {
 	test.each<[string, string[], [string, CheckOutcome][], string]>([
 		["no Checks", [], [], "failure"],
 		[
-			"all passed or skipped",
+			"all passed",
 			["a", "b"],
 			[
 				["a", passed],
-				["b", { status: "path-skipped" }],
+				["b", passed],
 			],
 			"success",
 		],
@@ -74,5 +76,68 @@ describe("requireGate", () => {
 			},
 		};
 		expect(() => requireGate(elsewhere)).toThrow("may not cover");
+	});
+
+	test("accepts a ruleset naming the default branch explicitly", () => {
+		const named = {
+			...requireGate(),
+			conditions: {
+				ref_name: { include: ["refs/heads/staging"], exclude: [] },
+			},
+		};
+		expect(requireGate(named, { defaultBranch: "staging" })).toBeUndefined();
+		expect(() => requireGate(named, { defaultBranch: "main" })).toThrow(
+			"may not cover",
+		);
+	});
+
+	test("enables strict_required_status_checks_policy only when upToDate is set", () => {
+		const created = requireGate(undefined, { upToDate: true });
+		expect(
+			created?.rules[0]?.parameters?.strict_required_status_checks_policy,
+		).toBe(true);
+		expect(requireGate(created, { upToDate: true })).toBeUndefined();
+
+		const nonStrict = requireGate();
+		expect(
+			nonStrict?.rules[0]?.parameters?.strict_required_status_checks_policy,
+		).toBe(false);
+		const upgraded = requireGate(nonStrict, { upToDate: true });
+		expect(
+			upgraded?.rules[0]?.parameters?.strict_required_status_checks_policy,
+		).toBe(true);
+	});
+});
+
+describe("requireChecks", () => {
+	test("mentions --up-to-date when default branch has no cloud CI", async () => {
+		const printed: string[] = [];
+		const ports = {
+			repoContext: async () => ({
+				root: "/repo",
+				repo: { owner: "acme", name: "web" },
+				branch: "staging",
+				defaultBranch: "staging",
+				head: "aaaa",
+			}),
+			platform: { tmpdir: () => "/tmp" },
+			files: {
+				mkdtemp: async () => "/tmp/lapdog-require-test",
+				writeFile: async () => undefined,
+				rm: async () => undefined,
+			},
+			gh: {
+				listRulesets: async () => [],
+				saveRuleset: async () => undefined,
+			},
+			loadChecks: async () => ({
+				checks: [],
+				cloudCiBranches: ["canary", "production"],
+			}),
+			print: (msg: string) => printed.push(msg),
+		} as unknown as CommandPorts;
+
+		await requireChecks(ports);
+		expect(printed.join("\n")).toContain("--up-to-date");
 	});
 });

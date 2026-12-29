@@ -55,6 +55,31 @@ export async function findPullRequest(repo, branch) {
     ]);
     return out ? Number(out) : undefined;
 }
+function parsePullRequest(data, context) {
+    const pr = data;
+    if (typeof pr?.number === "number" &&
+        Number.isSafeInteger(pr.number) &&
+        pr.number >= 1 &&
+        typeof pr?.base?.ref === "string" &&
+        pr.base.ref)
+        return { number: pr.number, base: pr.base.ref };
+    throw new Error(`unexpected GitHub response for ${context}`);
+}
+/** Open PRs whose head is `branch`, with their base branches. */
+export async function findOpenPullRequests(repo, branch) {
+    const prs = JSON.parse(await gh([
+        "api",
+        `repos/${repo.owner}/${repo.name}/pulls?head=${repo.owner}:${branch}&state=open`,
+    ]));
+    if (!Array.isArray(prs))
+        throw new Error("unexpected GitHub response when listing pull requests");
+    return prs.map((pr) => parsePullRequest(pr, "open pull requests"));
+}
+/** Reads a single PR's number and base branch. */
+export async function readPullRequest(repo, pr) {
+    const out = await gh(["api", `repos/${repo.owner}/${repo.name}/pulls/${pr}`]);
+    return parsePullRequest(JSON.parse(out), `PR #${pr}`);
+}
 export async function uploadPngAttachments(repo, files) {
     const urls = new Map();
     if (files.length === 0)

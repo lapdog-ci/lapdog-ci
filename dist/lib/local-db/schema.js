@@ -1,7 +1,10 @@
 import { index, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { artifactColumns, checkResultColumns, checkRunColumns, commandRunColumns, screenRunColumns, screenStoryColumns, } from "../../db/index.js";
 export const artifact = sqliteTable("artifact", artifactColumns());
-export const checkRun = sqliteTable("check_run", { ...checkRunColumns(), branch: text("branch") }, (t) => [index("check_run_sha_idx").on(t.sha, t.createdAt)]);
+export const checkRun = sqliteTable("check_run", { ...checkRunColumns(), branch: text("branch") }, (t) => [
+    index("check_run_sha_idx").on(t.sha, t.createdAt),
+    index("check_run_tree_idx").on(t.tree),
+]);
 export const checkResult = sqliteTable("check_result", checkResultColumns({
     checkRun: () => checkRun.id,
     artifact: () => artifact.id,

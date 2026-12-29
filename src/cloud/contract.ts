@@ -8,6 +8,8 @@ import {
 	CreateScreensInputSchema,
 	FinalizeInputSchema,
 	FinalizeRecordOutputSchema,
+	LatestChecksByTreesInputSchema,
+	LatestChecksByTreesOutputSchema,
 	PresentCheckSchema,
 	PresentRunSchema,
 	PresentScreensSchema,
@@ -117,6 +119,13 @@ export const cloudContract = {
 			})
 			.input(FinalizeInputSchema)
 			.output(FinalizeRecordOutputSchema),
+		latestByTrees: base
+			.route({
+				method: "POST",
+				path: "/checks/latest-by-trees",
+			})
+			.input(LatestChecksByTreesInputSchema)
+			.output(LatestChecksByTreesOutputSchema),
 	},
 	runs: {
 		create: base

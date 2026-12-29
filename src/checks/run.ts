@@ -1,26 +1,58 @@
-import { checkCompleted, describeCheck } from "../core/outcomes.js";
+import { MAX_REUSE_COMMITS } from "../core/records.js";
 import { GATE_CONTEXT, gateStatus } from "../core/status.js";
+import type { TreeCheckResult } from "../core/store.js";
+import { type Check, parseChecksYaml } from "../lib/check-config.js";
 import { errorMessage } from "../lib/clis/process.js";
 import type { CommandPorts } from "../lib/ports.js";
 import { runWorkflowWithAct } from "./act-driver.js";
 import { postGate } from "./gate.js";
 import { checkOutcome } from "./outcome.js";
-import { planRun } from "./plan.js";
+import { type PriorTreeDiff, planRun } from "./plan.js";
 import { type Options, preflight } from "./preflight.js";
 import { publishChecks } from "./publish.js";
 import { type RunState, shutdownRun } from "./run-state.js";
 import { resolveJobs } from "./schedule.js";
 import { runScheduled } from "./scheduler-driver.js";
 
+async function loadPriorDiffs(
+	root: string,
+	headTree: string,
+	checks: readonly Check[],
+	latest: ReadonlyMap<string, TreeCheckResult>,
+	ports: CommandPorts,
+): Promise<Map<string, PriorTreeDiff>> {
+	const diffs = new Map<string, PriorTreeDiff>();
+	const trees = new Set<string>();
+	for (const check of checks) {
+		if (!check.run_if_changed) continue;
+		const prior = latest.get(check.name);
+		if (prior && prior.tree !== headTree && prior.outcome.status === "passed") {
+			trees.add(prior.tree);
+		}
+	}
+	await Promise.all(
+		[...trees].map(async (tree) => {
+			try {
+				const changed = await ports.git.diffPaths(root, tree, headTree);
+				if (changed.includes("lapdog.yml")) {
+					const yaml = await ports.git.showFile(root, tree, "lapdog.yml");
+					const priorChecks =
+						yaml === undefined ? null : (parseChecksYaml(yaml)?.checks ?? null);
+					diffs.set(tree, { changed, priorChecks });
+				} else {
+					diffs.set(tree, { changed });
+				}
+			} catch {
+				// Leave missing: planRun runs affected Checks when diff is unavailable.
+			}
+		}),
+	);
+	return diffs;
+}
+
 export async function runChecks(options: Options, ports: CommandPorts) {
 	const info = await preflight(options, ports);
-	await ports.push(
-		info.branch,
-		options.noPush,
-		info.sha,
-		ports.log,
-		ports.signal,
-	);
+	await ports.push(info.branch, info.noPush, info.sha, ports.log, ports.signal);
 	ports.signal.throwIfAborted();
 	const state: RunState = {
 		phase: "running",
@@ -37,30 +69,38 @@ export async function runChecks(options: Options, ports: CommandPorts) {
 	ports.onInterrupt((deadline) => shutdownRun(state, deadline));
 	try {
 		const store = await ports.createCLIStore({ cwd: info.root, context: info });
+		const commits = await ports.git
+			.recentCommits(info.root, MAX_REUSE_COMMITS)
+			.catch(() => []);
+		const headTree = commits[0]?.tree ?? "";
+		const trees = [...new Set(commits.map((commit) => commit.tree))];
 		const latestStatuses = await store
-			.listChecks(info.sha)
-			.then(({ checks }) => new Map(checks.map((check) => [check.name, check])))
+			.latestChecksByTrees(trees)
+			.then((checks) => new Map(checks.map((check) => [check.name, check])))
 			.catch((error) => {
 				ports.log(
 					`warning: could not read earlier results (${errorMessage(error)}); running every selected Check`,
 				);
-				return new Map();
+				return new Map<string, TreeCheckResult>();
 			});
-		const changed = await ports.changedFiles(info.defaultBranch, info.root);
+		const diffs = options.force
+			? new Map<string, PriorTreeDiff>()
+			: await loadPriorDiffs(
+					info.root,
+					headTree,
+					info.checks,
+					latestStatuses,
+					ports,
+				);
 		const plan = planRun(info.checks, {
 			only: options.only,
 			force: options.force,
+			headSha: info.sha,
+			headTree,
 			latest: latestStatuses,
-			changed,
+			diffs,
 		});
 		state.toRun = plan.run;
-		for (const check of plan.run) {
-			const status = latestStatuses.get(check.name)?.outcome;
-			if (status && !checkCompleted(status))
-				ports.log(
-					`${check.name}  latest result is ${status.status} (${describeCheck(status)}); running it again`,
-				);
-		}
 
 		if (state.stop.signal.aborted) return;
 		// An interrupted Run must not leave an earlier green gate standing.
@@ -115,6 +155,7 @@ export async function runChecks(options: Options, ports: CommandPorts) {
 			results,
 			announceFailures,
 			info,
+			tree: headTree,
 			state,
 			store,
 			noUpload: options.noUpload,
@@ -123,7 +164,9 @@ export async function runChecks(options: Options, ports: CommandPorts) {
 		if (state.stop.signal.aborted || info.workflow) return exitCode;
 		const current = [...plan.skipped, ...results];
 		const latest = new Map(
-			[...latestStatuses].map(([name, check]) => [name, check.outcome]),
+			[...latestStatuses]
+				.filter(([, check]) => check.sha === info.sha)
+				.map(([name, check]) => [name, check.outcome]),
 		);
 		for (const result of current)
 			latest.set(

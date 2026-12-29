@@ -13,6 +13,7 @@ export const artifactColumns = () => ({
 export const checkRunColumns = () => ({
     id: text("id").primaryKey(),
     sha: text("sha").notNull(),
+    tree: text("tree"),
     notRun: text("not_run", { mode: "json" }).$type(),
     createdAt: timestamp("created_at").notNull().default(now),
 });

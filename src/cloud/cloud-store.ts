@@ -14,6 +14,7 @@ import {
 	type StoredLog,
 	type StoredRun,
 	type StoredScreens,
+	type TreeCheckResult,
 	type WriteChecksInput,
 	type WriteChecksResult,
 	type WriteRunInput,
@@ -199,6 +200,32 @@ export class CloudStore implements Store {
 		return { checks, notRun };
 	}
 
+	async latestChecksByTrees(
+		trees: readonly string[],
+	): Promise<TreeCheckResult[]> {
+		const valid = trees.filter((tree) => ShaSchema.safeParse(tree).success);
+		if (valid.length === 0) return [];
+		const context = await this.resolveRepoContext?.();
+		if (!context) {
+			throw new Error(
+				"cannot read from CloudStore without a GitHub repository context",
+			);
+		}
+		const { client } = await this.readClient();
+		const { checks } = await client.checks.latestByTrees({
+			repo: context.repo,
+			trees: valid,
+		});
+		return checks.map((c) => ({
+			sha: c.sha,
+			tree: c.tree,
+			name: c.name,
+			outcome: c.outcome,
+			createdAt: c.createdAt,
+			uploader: c.uploader ?? undefined,
+		}));
+	}
+
 	async readLog(target: LogTarget): Promise<StoredLog | undefined> {
 		const key =
 			target.kind === "check"
@@ -315,6 +342,7 @@ export class CloudStore implements Store {
 			{
 				repo,
 				sha: input.sha,
+				tree: input.tree,
 				branch,
 				checks: input.checks,
 				logs: input.logs.map((entry) => ({
