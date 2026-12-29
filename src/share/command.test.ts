@@ -1,3 +1,4 @@
+import { ORPCError } from "@orpc/client";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { CloudStoreError } from "../core/store.js";
 import type { CLIStore } from "../lib/cli-store.js";
@@ -207,5 +208,37 @@ describe("publish", () => {
 		expect(fx.revokeMock).toHaveBeenCalledWith({
 			id: "00000000-0000-0000-0000-000000000002",
 		});
+	});
+
+	test("falls back to createTemporary on 412 when signed in without the App and warns on --markdown", async () => {
+		fx.createMock.mockRejectedValue(
+			new ORPCError("PRECONDITION_FAILED", { status: 412 }),
+		);
+		fx.createTemporaryMock.mockResolvedValue({
+			id: "00000000-0000-0000-0000-000000000003",
+			url: "https://lapdog.example/r/TempLink00000000000000",
+			claimUrl: "https://lapdog.example/claim/ClaimTok00000000000000",
+			expiresAt: "2027-01-05T10:00:00.000Z",
+			uploadKey: "lpd_temp",
+			uploadKeyExpiresAt: "2027-01-02T11:00:00.000Z",
+		});
+		fx.syncMock.mockImplementation(async (_commit, options) => {
+			await options.prepare(localCommit);
+			return {
+				local: localCommit,
+				checks: localCommit.checks,
+				runs: [],
+				uploadedRunId: "run_temp",
+			};
+		});
+
+		await publish({ commit: "HEAD", markdown: true }, fx.ports);
+		expect(fx.createTemporaryMock).toHaveBeenCalledWith({
+			repo: "acme/web",
+			commit: COMMIT,
+		});
+		expect(fx.logMock).toHaveBeenCalledWith(
+			"these Badges stop working in 72 hours. For a comment that never expires, run lapdog-ci summary",
+		);
 	});
 });

@@ -246,6 +246,11 @@ function renderShareOutput(
 		statusOut(line);
 	}
 	if (markdown) {
+		if (claimUrl) {
+			ports.log(
+				"these Badges stop working in 72 hours. For a comment that never expires, run lapdog-ci summary",
+			);
+		}
 		ports.print(
 			renderShareMarkdown({
 				shareUrl: url,
@@ -306,13 +311,25 @@ export async function publish(
 					local.runs.length > 0 ||
 					Boolean(local.screens);
 				if (!(auth || hasLocal)) throw empty;
-				const created = auth
-					? await shares.create({
+				let created: CreatedShare;
+				if (auth) {
+					try {
+						created = await shares.create({
 							repo,
 							commit,
 							...(force ? { force: true } : {}),
-						})
-					: await shares.createTemporary({ repo, commit });
+						});
+					} catch (error) {
+						if (error instanceof ORPCError && error.status === 412) {
+							if (!hasLocal) throw empty;
+							created = await shares.createTemporary({ repo, commit });
+						} else {
+							throw error;
+						}
+					}
+				} else {
+					created = await shares.createTemporary({ repo, commit });
+				}
 				link = created;
 				reused = "reused" in created ? created.reused : false;
 				present = "present" in created ? created.present : present;
@@ -339,7 +356,7 @@ export async function publish(
 		if (!localReadDone) {
 			throw new LocalError("could not read local results");
 		}
-		if (link && auth && !reused) {
+		if (link && auth && !reused && !("claimUrl" in link)) {
 			await shares.revoke({ id: link.id }).catch(() => undefined);
 		}
 		throw error;

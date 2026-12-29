@@ -293,16 +293,33 @@ export async function saveRuleset(
 	]);
 }
 
-// Unknown visibility gets the same protection as a private repository.
-export async function isPublic(repo: string) {
+export type RepoAccess = {
+	visibility: "public" | "private";
+	canWrite: boolean;
+};
+
+export async function repoAccess(repo: string): Promise<RepoAccess | null> {
 	try {
 		const { stdout } = await command(
-			["gh", "api", `repos/${repo}`, "--jq", ".visibility"],
+			[
+				"gh",
+				"api",
+				`repos/${repo}`,
+				"--jq",
+				'{visibility: (if .private then "private" else "public" end), canWrite: ((.permissions.push // false) or (.permissions.admin // false) or (.permissions.maintain // false))}',
+			],
 			process.cwd(),
 			5000,
 		);
-		return stdout.trim() === "public";
+		const parsed = JSON.parse(stdout.trim()) as Partial<RepoAccess>;
+		if (
+			(parsed.visibility === "public" || parsed.visibility === "private") &&
+			typeof parsed.canWrite === "boolean"
+		) {
+			return { visibility: parsed.visibility, canWrite: parsed.canWrite };
+		}
+		return null;
 	} catch {
-		return false;
+		return null;
 	}
 }

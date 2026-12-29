@@ -2,19 +2,27 @@ import { ORPCError } from "@orpc/client";
 import { MAX_LOG_BYTES } from "../core/records.js";
 import { CloudStoreError } from "../core/store.js";
 import type { FetchLike } from "../lib/auth-client.js";
-import { resolveApiUrl, resolveToken } from "../lib/auth-store.js";
-import { isPublic } from "../lib/clis/gh.js";
+import {
+	hasWarnedPublicUpload,
+	markWarnedPublicUpload,
+	resolveApiUrl,
+	resolveToken,
+} from "../lib/auth-store.js";
+import { type RepoAccess, repoAccess } from "../lib/clis/gh.js";
 import { type CloudClient, createCloudClient } from "./client.js";
 
 export const API_TIMEOUT_MS = 30_000;
 export const PUT_TIMEOUT_MS = 60_000;
+export const UPLOAD_HELP_URL = "https://lapdog.globalunderdog.com";
 
 export interface UploadDeps {
-	requireApp?: boolean;
 	apiUrl?: string;
 	resolveToken?: (
 		apiUrl: string,
 	) => Promise<{ token: string; source: "env" | "store" } | null>;
+	repoAccess?: (repo: string) => Promise<RepoAccess | null>;
+	hasWarnedPublicUpload?: () => Promise<boolean>;
+	markWarnedPublicUpload?: () => Promise<void>;
 	fetchImpl?: FetchLike;
 	stdout?: (line: string) => void;
 	stderr?: (line: string) => void;
@@ -24,12 +32,14 @@ export interface UploadDeps {
 }
 
 export interface UploadContext {
+	apiUrl: string;
 	client: CloudClient;
 	fetchImpl: FetchLike;
 	stdout: (line: string) => void;
 	stderr: (line: string) => void;
 	putTimeoutMs: number;
 	maxLogBytes: number;
+	warnIfPublic: (repo: string) => Promise<void>;
 }
 
 const encoder = new TextEncoder();
@@ -127,8 +137,28 @@ export async function putBlob(
 	}
 }
 
-export async function resolveUploadContext(
+export function formatNotUploadedMessage(
 	repo: string,
+	access: RepoAccess | null,
+	installUrl: string = resolveApiUrl(),
+): string {
+	if (!access) {
+		return `not uploaded: see ${UPLOAD_HELP_URL}`;
+	}
+	if (access.canWrite) {
+		return `not uploaded: an admin of ${repo} needs to install the lapdog GitHub App: ${installUrl}. To send these results now, run lapdog-ci share`;
+	}
+	if (access.visibility === "public") {
+		return `not uploaded: you can't push to ${repo}. To upload from your own fork, run gh repo fork --remote. To send these results now, run lapdog-ci share`;
+	}
+	return `not uploaded: you need write access to ${repo}. To send these results now, run lapdog-ci share`;
+}
+
+export const SIGNED_OUT_NOTICE =
+	"saved on this machine. To send these results to someone, run lapdog-ci share";
+
+export async function resolveUploadContext(
+	_repo: string,
 	deps: UploadDeps = {},
 ): Promise<UploadContext> {
 	const apiUrl = deps.apiUrl ?? resolveApiUrl();
@@ -147,23 +177,35 @@ export async function resolveUploadContext(
 	const apiTimeoutMs = deps.apiTimeoutMs ?? API_TIMEOUT_MS;
 	const putTimeoutMs = deps.putTimeoutMs ?? PUT_TIMEOUT_MS;
 	const maxLogBytes = deps.maxLogBytes ?? MAX_LOG_BYTES;
-	const requireApp = deps.requireApp ?? !(await isPublic(repo));
+	const checkAccess = deps.repoAccess ?? repoAccess;
+	const hasWarned = deps.hasWarnedPublicUpload ?? hasWarnedPublicUpload;
+	const markWarned = deps.markWarnedPublicUpload ?? markWarnedPublicUpload;
 
 	const client = createCloudClient({
 		apiUrl,
 		token: auth.token,
-		requireApp,
 		fetchImpl,
 		timeoutMs: apiTimeoutMs,
 	});
 
 	return {
+		apiUrl,
 		client,
 		fetchImpl,
 		stdout,
 		stderr,
 		putTimeoutMs,
 		maxLogBytes,
+		warnIfPublic: async (repoName: string) => {
+			if (await hasWarned()) return;
+			const access = await checkAccess(repoName);
+			if (access?.visibility === "public") {
+				stderr(
+					`warning: ${repoName} is public — uploaded logs are visible to everyone and are not masked for secrets`,
+				);
+				await markWarned();
+			}
+		},
 	};
 }
 
@@ -177,7 +219,7 @@ export function classifyCloudError(
 	if (isMissingAppError(error)) {
 		return new CloudStoreError(
 			"missing_app",
-			"Automatic upload requires a GitHub App installation",
+			"Upload requires the lapdog GitHub App and write access to the repository",
 			{ localLocation },
 		);
 	}

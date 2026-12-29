@@ -1,5 +1,9 @@
 import { CloudStore } from "../cloud/cloud-store.js";
-import { describeError } from "../cloud/upload-transport.js";
+import {
+	describeError,
+	formatNotUploadedMessage,
+	SIGNED_OUT_NOTICE,
+} from "../cloud/upload-transport.js";
 import type { GitHubRepo } from "../core/ports.js";
 import type { CheckRecord, StoredNotRun } from "../core/records.js";
 import {
@@ -21,6 +25,7 @@ import {
 } from "../core/store.js";
 import { type PresentRunRef, selectRunsToUpload } from "../core/sync.js";
 import { resolveApiUrl, resolveToken } from "./auth-store.js";
+import { type RepoAccess, repoAccess } from "./clis/gh.js";
 import * as git from "./clis/git.js";
 import { createLocalStore } from "./local-store.js";
 import { readGitHubRepo, repoSlug } from "./repo-context.js";
@@ -60,6 +65,9 @@ export interface CLIStoreOptions {
 	cloud: Store;
 	isLoggedIn: () => Promise<boolean>;
 	stderr?: (line: string) => void;
+	repoAccess?: (repo: string) => Promise<RepoAccess | null>;
+	resolveRepo?: () => Promise<string | null>;
+	apiUrl?: string;
 	cloudForSync?: (options: { apiUrl?: string; token?: string }) => Store;
 }
 
@@ -78,6 +86,9 @@ export class CLIStore implements Store {
 	private readonly cloud: Store;
 	private readonly isLoggedIn: () => Promise<boolean>;
 	private readonly stderr: (line: string) => void;
+	private readonly checkRepoAccess: (repo: string) => Promise<RepoAccess | null>;
+	private readonly resolveRepo?: () => Promise<string | null>;
+	private readonly apiUrl?: string;
 	private readonly loaded = new Map<string, Promise<Loaded>>();
 	private readonly notUploaded = new Set<string>();
 	private warnedCloudRead = false;
@@ -91,6 +102,9 @@ export class CLIStore implements Store {
 		this.cloud = options.cloud;
 		this.isLoggedIn = options.isLoggedIn;
 		this.stderr = options.stderr ?? console.error;
+		this.checkRepoAccess = options.repoAccess ?? repoAccess;
+		this.resolveRepo = options.resolveRepo;
+		this.apiUrl = options.apiUrl;
 		this.resolveSyncCloud = options.cloudForSync ?? (() => this.cloud);
 	}
 
@@ -171,6 +185,7 @@ export class CLIStore implements Store {
 		keys: string[],
 		cloudWrite: () => Promise<{ id?: string; url?: string }>,
 		keepLocalId = false,
+		repo?: string,
 	): Promise<T> {
 		try {
 			const cloudResult = await cloudWrite();
@@ -182,10 +197,22 @@ export class CLIStore implements Store {
 			};
 		} catch (error) {
 			if (error instanceof CloudStoreError) {
-				if (
-					error.code === "not_authenticated" ||
-					error.code === "missing_app"
-				) {
+				if (error.code === "not_authenticated") {
+					this.stderr(SIGNED_OUT_NOTICE);
+					return localResult;
+				}
+				if (error.code === "missing_app") {
+					const repoName = repo ?? (await this.resolveRepo?.()) ?? undefined;
+					const access = repoName
+						? await this.checkRepoAccess(repoName)
+						: null;
+					this.stderr(
+						formatNotUploadedMessage(
+							repoName ?? "this repository",
+							access,
+							this.apiUrl ?? resolveApiUrl(),
+						),
+					);
 					return localResult;
 				}
 				if (error.code === "partial_upload") {
@@ -290,6 +317,7 @@ export class CLIStore implements Store {
 			keys,
 			() => this.cloud.writeRun(upload),
 			true,
+			input.repo,
 		);
 	}
 
@@ -308,8 +336,12 @@ export class CLIStore implements Store {
 			...input,
 			...(localResult.localPaths ? { localPaths: localResult.localPaths } : {}),
 		};
-		return await this.tryCloudWrite(result, keys, () =>
-			this.cloud.writeChecks(upload),
+		return await this.tryCloudWrite(
+			result,
+			keys,
+			() => this.cloud.writeChecks(upload),
+			false,
+			input.repo,
 		);
 	}
 
@@ -323,8 +355,12 @@ export class CLIStore implements Store {
 		if (input.noUpload) {
 			return result;
 		}
-		return await this.tryCloudWrite(result, keys, () =>
-			this.cloud.writeScreens(input),
+		return await this.tryCloudWrite(
+			result,
+			keys,
+			() => this.cloud.writeScreens(input),
+			false,
+			input.repo,
 		);
 	}
 
@@ -438,13 +474,20 @@ export async function createCLIStore(options?: {
 		local,
 		cloud,
 		isLoggedIn: async () => Boolean(await resolveToken(resolveApiUrl())),
+		resolveRepo: async () => {
+			try {
+				const repo = options?.context?.repo ?? (await readGitHubRepo(root));
+				return repoSlug(repo);
+			} catch {
+				return null;
+			}
+		},
 		cloudForSync: ({ apiUrl, token }) =>
 			new CloudStore({
 				deps: {
 					apiUrl,
 					resolveToken: async () =>
 						token ? { token, source: "env" as const } : null,
-					requireApp: false,
 					stdout: () => undefined,
 				},
 			}),

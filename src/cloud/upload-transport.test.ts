@@ -5,6 +5,7 @@ import type { FetchLike } from "../lib/auth-client.js";
 import {
 	classifyCloudError,
 	describeError,
+	formatNotUploadedMessage,
 	isMissingAppError,
 	isUnauthenticatedError,
 	prepareLogForUpload,
@@ -115,9 +116,58 @@ describe("upload-transport", () => {
 
 		const ctx = await resolveUploadContext("org/repo", {
 			apiUrl: "https://cloud.test",
-			requireApp: false,
 			resolveToken: () => Promise.resolve({ token: "tok", source: "env" }),
 		});
 		expect(ctx.client).toBeDefined();
+	});
+
+	test("formatNotUploadedMessage gives the right next step for each access situation", () => {
+		expect(
+			formatNotUploadedMessage(
+				"acme/web",
+				{ visibility: "private", canWrite: true },
+				"https://app.lapdog.globalunderdog.com",
+			),
+		).toBe(
+			"not uploaded: an admin of acme/web needs to install the lapdog GitHub App: https://app.lapdog.globalunderdog.com. To send these results now, run lapdog-ci share",
+		);
+		expect(
+			formatNotUploadedMessage("facebook/react", {
+				visibility: "public",
+				canWrite: false,
+			}),
+		).toBe(
+			"not uploaded: you can't push to facebook/react. To upload from your own fork, run gh repo fork --remote. To send these results now, run lapdog-ci share",
+		);
+		expect(
+			formatNotUploadedMessage("acme/api", {
+				visibility: "private",
+				canWrite: false,
+			}),
+		).toBe(
+			"not uploaded: you need write access to acme/api. To send these results now, run lapdog-ci share",
+		);
+		expect(formatNotUploadedMessage("acme/api", null)).toBe(
+			"not uploaded: see https://lapdog.globalunderdog.com",
+		);
+	});
+
+	test("warnIfPublic warns once before the first public upload", async () => {
+		let warned = false;
+		const stderr = vi.fn();
+		const ctx = await resolveUploadContext("acme/public", {
+			apiUrl: "https://cloud.test",
+			resolveToken: () => Promise.resolve({ token: "tok", source: "env" }),
+			repoAccess: async () => ({ visibility: "public", canWrite: true }),
+			hasWarnedPublicUpload: async () => warned,
+			markWarnedPublicUpload: async () => {
+				warned = true;
+			},
+			stderr,
+		});
+		await ctx.warnIfPublic("acme/public");
+		await ctx.warnIfPublic("acme/public");
+		expect(stderr).toHaveBeenCalledTimes(1);
+		expect(stderr.mock.calls[0][0]).toContain("acme/public is public");
 	});
 });

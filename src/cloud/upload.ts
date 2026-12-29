@@ -53,6 +53,8 @@ export async function uploadRecord(
 		throw classifyCloudError(error, options.localLocation);
 	}
 
+	await ctx.warnIfPublic(options.repo);
+
 	if (created.uploads.length > 0) {
 		const queue = created.uploads.values();
 		const workers = Math.min(options.concurrency ?? 4, created.uploads.length);

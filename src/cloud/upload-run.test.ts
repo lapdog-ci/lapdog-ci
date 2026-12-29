@@ -1,4 +1,6 @@
-vi.mock("../lib/clis/gh.js", () => ({ isPublic: async () => true }));
+vi.mock("../lib/clis/gh.js", () => ({
+	repoAccess: async () => ({ visibility: "private", canWrite: true }),
+}));
 
 import { describe, expect, test, vi } from "vitest";
 import type { RunRecord } from "../core/records.js";

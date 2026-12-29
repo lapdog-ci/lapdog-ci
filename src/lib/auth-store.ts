@@ -13,6 +13,7 @@ const credentialSchema = z.object({
 
 const authStoreSchema = z.object({
 	credentials: z.record(z.string(), credentialSchema).default({}),
+	warnedPublicUpload: z.boolean().optional(),
 });
 
 export type AuthStore = z.infer<typeof authStoreSchema>;
@@ -86,4 +87,34 @@ export async function resolveToken(
 	const entry = store.credentials[key];
 	if (!entry) return null;
 	return { token: entry.accessToken, source: "store" };
+}
+
+export async function hasWarnedPublicUpload(
+	filePath: string = getAuthFilePath(),
+): Promise<boolean> {
+	try {
+		const store = await readAuthStore(filePath);
+		return Boolean(store.warnedPublicUpload);
+	} catch {
+		return false;
+	}
+}
+
+export async function markWarnedPublicUpload(
+	filePath: string = getAuthFilePath(),
+): Promise<void> {
+	try {
+		const store = await readAuthStore(filePath);
+		if (store.warnedPublicUpload) return;
+		store.warnedPublicUpload = true;
+		const dir = path.dirname(filePath);
+		await mkdir(dir, { recursive: true, mode: 0o700 });
+		await writeFile(filePath, `${JSON.stringify(store, null, "\t")}\n`, {
+			encoding: "utf8",
+			mode: 0o600,
+		});
+		await chmod(filePath, 0o600);
+	} catch {
+		// Best-effort state persistence; never fail an upload.
+	}
 }
