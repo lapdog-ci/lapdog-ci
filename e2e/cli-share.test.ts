@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { symlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { BIN, git, makeRepo } from "./cli-helpers.ts";
 
@@ -149,18 +151,26 @@ describe("lapdog CLI contract: share and cloud uploads", () => {
 		const port = (server.address() as AddressInfo).port;
 		const apiUrl = `http://127.0.0.1:${port}`;
 
-		const runAsync = (args: string[], env: NodeJS.ProcessEnv) =>
+		const runAsync = (
+			args: string[],
+			env: NodeJS.ProcessEnv,
+			command = process.execPath,
+		) =>
 			new Promise<{ status: number | null; stdout: string; stderr: string }>(
 				(resolve, reject) => {
-					const child = spawn(process.execPath, [BIN, ...args], {
-						cwd: repo.dir,
-						env: {
-							...process.env,
-							PATH: `${repo.fakeBin}:${process.env.PATH}`,
-							LAPDOG_LOCK: repo.lock,
-							...env,
+					const child = spawn(
+						command,
+						command === process.execPath ? [BIN, ...args] : args,
+						{
+							cwd: repo.dir,
+							env: {
+								...process.env,
+								PATH: `${repo.fakeBin}:${process.env.PATH}`,
+								LAPDOG_LOCK: repo.lock,
+								...env,
+							},
 						},
-					});
+					);
 					let stdout = "";
 					let stderr = "";
 					child.stdout.on("data", (d: Buffer) => {
@@ -211,6 +221,27 @@ describe("lapdog CLI contract: share and cloud uploads", () => {
 			expect(writes).toBe(beforeCount);
 			expect(commitReads).toBe(3);
 			expect(noUploadRes.stdout).not.toContain("uploaded ");
+			await symlink(
+				join(process.cwd(), "bin/git-remote-lapdog.js"),
+				join(repo.fakeBin, "git-remote-lapdog"),
+			);
+			const pushed = await runAsync(
+				[
+					"push",
+					"-o",
+					"force",
+					"lapdog::origin",
+					"HEAD:refs/heads/feature/login",
+				],
+				{ LAPDOG_API_URL: apiUrl, LAPDOG_TOKEN: "e2e_test_token" },
+				"git",
+			);
+			expect(pushed.status, pushed.stderr).toBe(0);
+			expect(pushed.stdout).toBe("");
+			expect(pushed.stderr).toContain(
+				`uploaded 2 logs: ${apiUrl}/checks/run_e2e_1`,
+			);
+
 			const env = {
 				LAPDOG_API_URL: apiUrl,
 				LAPDOG_TOKEN: "",

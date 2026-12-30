@@ -36,13 +36,14 @@ export function realPorts(
 ) {
 	const cwd = process.cwd();
 	const toStderr = options?.output === "stderr";
+	const print = toStderr ? console.error : console.log;
 	return {
 		cwd,
 		signal,
 		onInterrupt,
 		now: () => new Date(),
 		log: console.error,
-		print: toStderr ? console.error : console.log,
+		print,
 		isTTY: (toStderr ? process.stderr.isTTY : process.stdout.isTTY) === true,
 		isAgent: async () => (await determineAgent()).isAgent,
 		onPath,
@@ -68,7 +69,8 @@ export function realPorts(
 		readGitHubRepo: () => readGitHubRepo(cwd),
 		requirePushed,
 		loadChecks,
-		createCLIStore,
+		createCLIStore: (options?: Parameters<typeof createCLIStore>[0]) =>
+			createCLIStore({ ...options, print }),
 		createCloudClient,
 		createLocalStore,
 		push,

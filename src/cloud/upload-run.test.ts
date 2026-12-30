@@ -313,7 +313,6 @@ describe("uploadRun", () => {
 			fetchImpl,
 			stdout,
 			stderr,
-			requireApp: false,
 		});
 
 		expect(stderr).not.toHaveBeenCalled();

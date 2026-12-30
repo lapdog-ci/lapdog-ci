@@ -160,8 +160,9 @@ describe("upload-transport", () => {
 			resolveToken: () => Promise.resolve({ token: "tok", source: "env" }),
 			repoAccess: async () => ({ visibility: "public", canWrite: true }),
 			hasWarnedPublicUpload: async () => warned,
-			markWarnedPublicUpload: async () => {
+			markWarnedPublicUpload: () => {
 				warned = true;
+				return Promise.resolve();
 			},
 			stderr,
 		});

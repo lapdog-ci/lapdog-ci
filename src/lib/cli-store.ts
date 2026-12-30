@@ -86,7 +86,9 @@ export class CLIStore implements Store {
 	private readonly cloud: Store;
 	private readonly isLoggedIn: () => Promise<boolean>;
 	private readonly stderr: (line: string) => void;
-	private readonly checkRepoAccess: (repo: string) => Promise<RepoAccess | null>;
+	private readonly checkRepoAccess: (
+		repo: string,
+	) => Promise<RepoAccess | null>;
 	private readonly resolveRepo?: () => Promise<string | null>;
 	private readonly apiUrl?: string;
 	private readonly loaded = new Map<string, Promise<Loaded>>();
@@ -203,9 +205,7 @@ export class CLIStore implements Store {
 				}
 				if (error.code === "missing_app") {
 					const repoName = repo ?? (await this.resolveRepo?.()) ?? undefined;
-					const access = repoName
-						? await this.checkRepoAccess(repoName)
-						: null;
+					const access = repoName ? await this.checkRepoAccess(repoName) : null;
 					this.stderr(
 						formatNotUploadedMessage(
 							repoName ?? "this repository",
@@ -453,11 +453,13 @@ export class CLIStore implements Store {
 export async function createCLIStore(options?: {
 	cwd?: string;
 	context?: { root: string; branch: string; repo?: GitHubRepo };
+	print?: (line: string) => void;
 }): Promise<CLIStore> {
 	const cwd = options?.cwd ?? process.cwd();
 	const root = options?.context?.root ?? (await git.repositoryRoot(cwd));
 	const local = await createLocalStore(cwd);
 	const cloud = new CloudStore({
+		deps: { stdout: options?.print },
 		resolveRepoContext: async () => {
 			try {
 				const [repo, branch] = await Promise.all([
