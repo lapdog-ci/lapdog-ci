@@ -39,6 +39,13 @@ describe("lapdog CLI contract: status posting and git env", () => {
 		expect(result.status).toBe(0);
 		expect(result.stdout).toMatch(/^done +passed.*reused/m);
 		const traceText = await readFile(trace, "utf8");
+		const commitUrl = `https://github.com/example/lapdog-test/commit/${repo.sha}`;
+		expect(traceText).toContain(
+			`-f state=pending -f context=lapdog -f description=running… -f target_url=${commitUrl}`,
+		);
+		expect(traceText).toContain(
+			`-f state=success -f context=lapdog -f description=all 3 Checks passed -f target_url=${commitUrl}`,
+		);
 		expect(traceText).toContain(
 			"-f state=pending -f context=lapdog/one -f description=running… -f target_url=https://lapdog.globalunderdog.com/status",
 		);

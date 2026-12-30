@@ -103,6 +103,7 @@ export async function runChecks(options: Options, ports: CommandPorts) {
 		state.toRun = plan.run;
 
 		if (state.stop.signal.aborted) return;
+		const commitUrl = `https://github.com/${info.slug}/commit/${info.sha}`;
 		// An interrupted Run must not leave an earlier green gate standing.
 		// The gate speaks for lapdog.yml only, so a workflow Run never posts it.
 		const gatePending =
@@ -112,6 +113,7 @@ export async function runChecks(options: Options, ports: CommandPorts) {
 							context: GATE_CONTEXT,
 							state: "pending",
 							description: "running…",
+							targetUrl: commitUrl,
 						},
 						info.sha,
 					)
@@ -178,7 +180,7 @@ export async function runChecks(options: Options, ports: CommandPorts) {
 		const names = info.checks.map((check) => check.name);
 		const gated = await postGate(gateStatus(names, latest), names, {
 			read: () => ports.gh.readStatuses(info.slug, info.sha),
-			post: (post) => state.post(post, info.sha),
+			post: (post) => state.post({ ...post, targetUrl: commitUrl }, info.sha),
 			log: ports.log,
 		});
 		return gated ? exitCode : 1;
