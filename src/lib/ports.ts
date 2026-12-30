@@ -6,7 +6,7 @@ import { createCloudClient } from "../cloud/client.js";
 import type { RunPorts } from "../core/ports.js";
 import * as authClient from "./auth-client.js";
 import * as authStore from "./auth-store.js";
-import { loadChecks } from "./check-config.js";
+import { loadChecks, readCloudRequired } from "./check-config.js";
 import { createCLIStore } from "./cli-store.js";
 import * as act from "./clis/act.js";
 import * as gh from "./clis/gh.js";
@@ -26,6 +26,7 @@ import {
 	repoSlug,
 	requirePushed,
 } from "./repo-context.js";
+import { requireSignIn } from "./require-sign-in.js";
 
 export type CommandPorts = ReturnType<typeof realPorts>;
 
@@ -69,6 +70,8 @@ export function realPorts(
 		readGitHubRepo: () => readGitHubRepo(cwd),
 		requirePushed,
 		loadChecks,
+		readCloudRequired,
+		requireSignIn,
 		createCLIStore: (options?: Parameters<typeof createCLIStore>[0]) =>
 			createCLIStore({ ...options, print }),
 		createCloudClient,
@@ -108,6 +111,21 @@ export async function runPorts(ports: CommandPorts): Promise<RunPorts> {
 		status: ports.git.workingTreeStatus,
 		add: ports.git.addDetachedWorktree,
 		remove: ports.git.removeWorktree,
+		requireSignIn: async (options) => {
+			const cloudRequired = await ports.readCloudRequired(root);
+			if (!cloudRequired || options?.noCloud) return;
+			const repo = await github()
+				.then(repoSlug)
+				.catch(() => undefined);
+			await ports.requireSignIn({
+				command: "run",
+				cloudRequired,
+				noCloud: options?.noCloud,
+				repo,
+				commit: head,
+				log: ports.log,
+			});
+		},
 		store,
 	};
 }

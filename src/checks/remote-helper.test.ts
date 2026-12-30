@@ -56,6 +56,7 @@ describe("runRemoteHelper", () => {
 					"capabilities",
 					"option push-option only=lint,unit",
 					"option push-option force",
+					"option push-option no-cloud",
 					"option push-option no-lock",
 					"option verbosity 1",
 					"list for-push",
@@ -81,12 +82,13 @@ describe("runRemoteHelper", () => {
 				only: ["lint", "unit"],
 				noPush: true,
 				noUpload: false,
+				noCloud: true,
 				noLock: true,
 			},
 			ports,
 		);
 		expect(out).toBe(
-			"push\noption\n\nok\nok\nok\nunsupported\n\nok refs/heads/feat\n\n",
+			"push\noption\n\nok\nok\nok\nok\nunsupported\n\nok refs/heads/feat\n\n",
 		);
 	});
 

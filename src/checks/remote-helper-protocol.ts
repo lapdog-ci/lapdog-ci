@@ -12,6 +12,7 @@ export type PushOption =
 	| { kind: "only"; names: string[] }
 	| { kind: "force" }
 	| { kind: "no-upload" }
+	| { kind: "no-cloud" }
 	| { kind: "no-lock" }
 	| { kind: "unsupported" };
 
@@ -49,6 +50,7 @@ export function parseHelperLine(line: string): HelperCommand {
 export function parsePushOption(value: string): PushOption {
 	if (value === "force") return { kind: "force" };
 	if (value === "no-upload") return { kind: "no-upload" };
+	if (value === "no-cloud") return { kind: "no-cloud" };
 	if (value === "no-lock") return { kind: "no-lock" };
 	if (value.startsWith("only=")) {
 		const names = value

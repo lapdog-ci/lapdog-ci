@@ -23,6 +23,7 @@ export type HelperRunChecks = (
 type BatchOptions = {
 	force: boolean;
 	noUpload: boolean;
+	noCloud: boolean;
 	noLock: boolean;
 	only?: string[];
 };
@@ -47,6 +48,7 @@ function applyOption(
 	const option = parsePushOption(value);
 	if (option.kind === "force") options.force = true;
 	else if (option.kind === "no-upload") options.noUpload = true;
+	else if (option.kind === "no-cloud") options.noCloud = true;
 	else if (option.kind === "no-lock") options.noLock = true;
 	else if (option.kind === "only") options.only = option.names;
 	else return false;
@@ -153,6 +155,7 @@ export async function runRemoteHelper(
 	const options: BatchOptions = {
 		force: false,
 		noUpload: false,
+		noCloud: false,
 		noLock: false,
 	};
 

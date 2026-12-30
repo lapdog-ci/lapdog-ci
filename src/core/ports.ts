@@ -34,4 +34,5 @@ export interface RunPorts {
 	temporary(prefix: string): { path: string; remove(): void };
 	add(repo: string, dir: string, commit: string): Promise<string>;
 	remove(repo: string, dir: string): Promise<string>;
+	requireSignIn(options?: { noCloud?: boolean }): Promise<void>;
 }

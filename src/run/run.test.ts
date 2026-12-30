@@ -95,6 +95,7 @@ function fixture(
 		temporary: vi.fn(),
 		add: vi.fn(),
 		remove: vi.fn(),
+		requireSignIn: vi.fn().mockResolvedValue(undefined),
 	} satisfies RunPorts;
 }
 

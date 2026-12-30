@@ -74,6 +74,10 @@ const RunIfChangedSchema = z
 	)
 	.min(1, { error: "run_if_changed must contain at least one glob" });
 
+const CloudSchema = z.boolean({
+	error: "cloud must be true or false, e.g. cloud: true",
+});
+
 const CloudCiBranchesSchema = z.array(
 	z
 		.string({
@@ -211,12 +215,13 @@ function validateGraph(
 }
 
 const CONFIG_FIELDS =
-	"lapdog.yml must be a map of timeout, jobs, cloud_ci_branches, and checks";
+	"lapdog.yml must be a map of timeout, jobs, cloud, cloud_ci_branches, and checks";
 
 const ConfigInputSchema = z.strictObject(
 	{
 		timeout: TimeoutSchema.default(60),
 		jobs: JobsSchema.optional(),
+		cloud: CloudSchema.optional(),
 		cloud_ci_branches: CloudCiBranchesSchema.optional(),
 		checks: z
 			.array(CheckSchema, {
@@ -230,7 +235,10 @@ const ConfigInputSchema = z.strictObject(
 	{
 		error: (issue) =>
 			issue.code === "unrecognized_keys"
-				? unknownField(issue, "timeout, jobs, cloud_ci_branches, or checks")
+				? unknownField(
+						issue,
+						"timeout, jobs, cloud, cloud_ci_branches, or checks",
+					)
 				: CONFIG_FIELDS,
 	},
 );
@@ -239,6 +247,7 @@ export const ConfigSchema = ConfigInputSchema.superRefine(
 	validateGraph,
 ).transform((config) => ({
 	jobs: config.jobs,
+	cloud: config.cloud ?? false,
 	cloudCiBranches: config.cloud_ci_branches,
 	checks: config.checks.map((check) => ({
 		...check,
@@ -280,9 +289,14 @@ export function cloudCiSkipMessage(
 	return `${base}\nNo cloud CI? Set cloud_ci_branches: [] in lapdog.yml`;
 }
 
-export function parseChecksYaml(
-	text: string,
-): { checks: Check[]; jobs?: number; cloudCiBranches?: string[] } | undefined {
+export function parseChecksYaml(text: string):
+	| {
+			checks: Check[];
+			jobs?: number;
+			cloud: boolean;
+			cloudCiBranches?: string[];
+	  }
+	| undefined {
 	let doc: unknown;
 	try {
 		doc = YAML.parse(text);
@@ -294,9 +308,35 @@ export function parseChecksYaml(
 	return parsed.success ? parsed.data : undefined;
 }
 
+export async function readCloudRequired(cwd = process.cwd()): Promise<boolean> {
+	let raw: string;
+	try {
+		raw = await readFile(join(cwd, "lapdog.yml"), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+	let doc: unknown;
+	try {
+		doc = YAML.parse(raw);
+	} catch {
+		throw new Error("error: lapdog.yml: invalid YAML");
+	}
+	if (!isRecord(doc) || doc.cloud === undefined) return false;
+	const parsed = CloudSchema.safeParse(doc.cloud);
+	if (!parsed.success) {
+		const message =
+			parsed.error.issues[0]?.message ??
+			"cloud must be true or false, e.g. cloud: true";
+		throw new Error(`error: lapdog.yml is invalid\ncloud: ${message}`);
+	}
+	return parsed.data;
+}
+
 export async function loadChecks(cwd = process.cwd()): Promise<{
 	checks: Check[];
 	jobs?: number;
+	cloud: boolean;
 	cloudCiBranches?: string[];
 }> {
 	let doc: unknown;

@@ -125,6 +125,7 @@ Checks are declared in `lapdog.yml` at the repository root, as a list:
 ```yaml
 timeout: 60 # seconds per Check; default 60
 jobs: 3 # Checks at once; default all at once
+cloud: true # refuse to run signed out; optional; default false
 cloud_ci_branches: [canary, production] # optional; default is GitHub's default branch; set [] if you have no cloud CI
 checks:
   - name: lint
@@ -148,7 +149,7 @@ A Check whose dependency failed, timed out, or was itself blocked doesn't run: i
 Key design choices, one line each:
 
 - **Your `gh` token, no shared secret.** Statuses post through the Commit Statuses API with the login you already have; no GitHub App private key to distribute.
-- **Logs stay local, with optional cloud upload.** Full output always lives in `.git/lapdog/attachments/checks/`. When logged in with `lapdog-ci auth login`, `lapdog-ci checks` uploads the Run and logs unless `--no-upload` is passed. Automatic uploads from private repos require the lapdog GitHub App.
+- **Logs stay local, with optional cloud upload.** Full output always lives in `.git/lapdog/attachments/checks/`. When logged in with `lapdog-ci auth login`, `lapdog-ci checks` uploads the Run and logs unless `--no-upload` is passed. Set `cloud: true` in `lapdog.yml` to refuse signed-out Runs unless `--no-cloud` (or `git push -o no-cloud`) is passed. Automatic uploads from private repos require the lapdog GitHub App.
 - **Never force-pushes.** A rejected push is the Author's to resolve; nothing runs, nothing is posted.
 - **Idempotent.** Checks reuse their latest final result on the same commit, including failures. Use `--force` to retry, or `--only <names> --force` to retry a subset. Path filters still apply.
 - **Dependency-aware.** `depends_on` orders Checks; a failed dependency blocks its dependents (`blocked  depends on <names>`), and a Check that must run reruns its dependencies even if they already passed.

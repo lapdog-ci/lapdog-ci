@@ -24,6 +24,7 @@ export type Options = {
 	force?: boolean;
 	commit?: string;
 	noUpload?: boolean;
+	noCloud?: boolean;
 };
 
 function sameCommand(
@@ -58,6 +59,8 @@ export async function run(
 	argv: string[],
 	options: Options,
 ): Promise<RunRecord> {
+	await ports.requireSignIn({ noCloud: options.noCloud });
+	ports.signal.throwIfAborted();
 	const { head } = ports;
 	const commit =
 		options.commit === undefined ? head : await ports.commit(options.commit);

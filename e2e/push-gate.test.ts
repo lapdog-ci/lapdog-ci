@@ -374,3 +374,24 @@ test("default branch resolution asks origin first even when local origin/HEAD is
 		"staging: cloud CI verifies this branch; not running Checks",
 	);
 });
+
+test("cloud: true refuses git push when signed out and succeeds with -o no-cloud", async () => {
+	const { repo, push } = await setupPushGateRepo(
+		"cloud: true\nchecks:\n  - name: unit\n    command: echo unit-ok\n",
+	);
+	const xdg = mkdtempSync(join(tmpdir(), "lapdog-xdg-"));
+	onTestFinished(() => rmSync(xdg, { recursive: true, force: true }));
+	git(["switch", "-c", "feat/cloud"], repo.dir);
+	writeFileSync(join(repo.dir, "a.txt"), "hello\n");
+	git(["add", "a.txt"], repo.dir);
+	git(["commit", "-qm", "add a"], repo.dir);
+
+	const signedOut = { XDG_CONFIG_HOME: xdg, LAPDOG_TOKEN: "" };
+	const refused = push([], repo.dir, signedOut);
+	expect(refused.status).toBe(1);
+	expect(refused.stderr).toContain(
+		"error: lapdog.yml sets cloud: true, and you are not signed in to Lapdog Cloud",
+	);
+	const bypassed = push(["-o", "no-cloud"], repo.dir, signedOut);
+	expect(bypassed.status, bypassed.stderr).toBe(0);
+});

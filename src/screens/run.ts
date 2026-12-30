@@ -49,6 +49,7 @@ export type Options = {
 	pr?: string;
 	dryRun?: boolean;
 	noUpload?: boolean;
+	noCloud?: boolean;
 	cache: boolean;
 	out?: string;
 };
@@ -69,6 +70,25 @@ export async function runScreens(options: Options, ports: CommandPorts) {
 			"chromium",
 		];
 		return ports.runNodeCli(args);
+	}
+
+	if (!options.dryRun) {
+		const root = await git.repositoryRoot(ports.cwd);
+		const cloudRequired = await ports.readCloudRequired(root);
+		if (cloudRequired && !options.noCloud) {
+			const [head, github] = await Promise.all([
+				git.headCommit(root),
+				ports.readGitHubRepo().catch(() => undefined),
+			]);
+			await ports.requireSignIn({
+				command: "screens",
+				cloudRequired,
+				noCloud: options.noCloud,
+				repo: github ? repoSlug(github) : undefined,
+				commit: head,
+				log: ports.log,
+			});
+		}
 	}
 
 	const storybook = {

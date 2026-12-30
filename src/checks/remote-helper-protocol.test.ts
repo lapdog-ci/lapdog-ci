@@ -33,6 +33,7 @@ describe("parsePushOption", () => {
 	test.each([
 		["force", { kind: "force" }],
 		["no-upload", { kind: "no-upload" }],
+		["no-cloud", { kind: "no-cloud" }],
 		["no-lock", { kind: "no-lock" }],
 		["only=lint", { kind: "only", names: ["lint"] }],
 		["only=lint, unit ", { kind: "only", names: ["lint", "unit"] }],

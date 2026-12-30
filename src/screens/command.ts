@@ -50,14 +50,20 @@ export function configureScreens(command: Command): void {
 		.option("--pr <number>", "PR number (default: open PR for this branch)")
 		.option("--dry-run", "write the report locally")
 		.option("--no-upload", "skip uploading screenshots to Lapdog Cloud")
+		.option(
+			"--no-cloud",
+			"run even when lapdog.yml sets cloud: true and you are signed out",
+		)
 		.option("--no-cache", "re-capture both sides")
 		.option("--out <dir>", "where to write the report and images")
 		.action(
 			({
 				upload,
+				cloud,
 				...options
-			}: Omit<Options, "noUpload"> & {
+			}: Omit<Options, "noUpload" | "noCloud"> & {
 				upload?: boolean;
+				cloud?: boolean;
 				lock?: string;
 				noLock?: false;
 			}) => {
@@ -66,7 +72,11 @@ export function configureScreens(command: Command): void {
 					async (ports) => {
 						const { runScreens } = await import("./run.js");
 						return runScreens(
-							{ ...options, noUpload: upload === false },
+							{
+								...options,
+								noUpload: upload === false,
+								noCloud: cloud === false,
+							},
 							ports,
 						);
 					},

@@ -15,6 +15,7 @@ export type Options = {
 	force: boolean;
 	noPush: boolean;
 	noUpload?: boolean;
+	noCloud?: boolean;
 	jobs?: number;
 	only?: string[];
 };
@@ -67,17 +68,29 @@ export async function preflight(options: Options, ports: CommandPorts) {
 		throw new Error("switch to a branch before running lapdog-ci checks");
 	let checks: Check[] = [];
 	let jobs: number | undefined;
+	let cloudRequired = false;
 	let cloudCiBranches: string[] | undefined;
 	let workflow: WorkflowSource | undefined;
 	if (options.fromWorkflow === undefined) {
 		const config = await ports.loadChecks(root);
 		checks = config.checks;
 		jobs = config.jobs;
+		cloudRequired = config.cloud;
 		cloudCiBranches = config.cloudCiBranches;
+	} else {
+		cloudRequired = await ports.readCloudRequired(root);
 	}
 	if (isCloudCiBranch(branch, cloudCiBranches, defaultBranch)) {
 		throw new Error(`error: ${cloudCiSkipMessage(branch, cloudCiBranches)}`);
 	}
+	await ports.requireSignIn({
+		command: "checks",
+		cloudRequired,
+		noCloud: options.noCloud,
+		repo: repoSlug(repo),
+		commit: sha,
+		log: ports.log,
+	});
 	try {
 		await ports.gh.checkAuth();
 	} catch {

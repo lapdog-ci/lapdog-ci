@@ -95,7 +95,7 @@ recorded 9c1e2f0 for 3f9c2ab
 matches 4ab31c2: passed
 ```
 
-`lapdog-ci run [--commit <ref>] [--name <name>] [--force] [--status] [--no-upload] [--timeout <s>] [-- <argv...>]`
+`lapdog-ci run [--commit <ref>] [--name <name>] [--force] [--status] [--no-upload] [--no-cloud] [--timeout <s>] [-- <argv...>]`
 
 Running at HEAD requires a clean tree. A different commit runs in a temporary detached worktree with only committed files, so you may need to install dependencies. Without arguments, supply `--name` to look up the latest Record or replay its command with `--force`. With arguments, the name defaults to the command name and its arguments up to the first flag. Changing the arguments or repository-relative working directory runs a new command. `--force` compares the new outcome with the previous Record when one exists. Set environment variables and timeouts again when replaying.
 
@@ -110,6 +110,7 @@ The exit code follows the command. A timeout exits 124, and lapdog errors exit 2
 ```yaml
 timeout: 60 # seconds one Check may run; optional; default 60
 jobs: 3 # Checks at once; optional; default all at once
+cloud: true # refuse to run signed out; optional; default false
 cloud_ci_branches: [canary, production] # optional; default is GitHub's default branch; set [] for no cloud CI
 checks:
   - name: lint
@@ -128,6 +129,8 @@ checks:
   - name: build
     command: act -j build # runs a GitHub Actions job locally; needs Docker
 ```
+
+`cloud` is an optional boolean (default `false`). When `cloud: true`, `lapdog-ci checks` (including `--from-workflow` and `git push`), `lapdog-ci run`, and `lapdog-ci screens` (except `--dry-run`, `--install-browser`, and `--with-deps`) verify that you have a valid Lapdog Cloud token (from `lapdog-ci auth login` or `LAPDOG_TOKEN`) before starting any Check, build, or command. If you have no token or the server rejects it with 401, Lapdog exits 1 before doing work. If the server is unreachable or fails, Lapdog warns and continues so an outage does not block local Checks. Pass `--no-cloud` (or `git push -o no-cloud`) to skip the sign-in test; `--no-cloud` does not imply `--no-upload`, and `--no-upload` alone does not skip the sign-in test.
 
 `cloud_ci_branches` is an optional list of exact branch names verified by cloud CI:
 
@@ -377,6 +380,7 @@ Each error is one line naming what failed, followed by the command that fixes it
 | Push needs credentials               | `error: push to origin needs credentials; run gh auth setup-git, then lapdog-ci checks`                         | 1         |
 | `--no-push`, commit not on GitHub    | `error: 3f9c2ab is not on GitHub; run lapdog-ci checks without --no-push`                                       | 1         |
 | No GitHub token                      | `error: no GitHub token; run gh auth login, then lapdog-ci checks`                                              | 1         |
+| `cloud: true`, signed out or 401     | `error: lapdog.yml sets cloud: true, and you are not signed in to Lapdog Cloud`                                 | 1         |
 | Invalid `lapdog.yml`                 | `error: lapdog.yml is invalid`<br>`checks[0].command: has no command; add one, e.g. command: pnpm test`         | 1         |
 | `lapdog.yml` in the v0.1.0 map form  | `error: lapdog.yml: checks must be a list; see usage.md for the list form`                                      | 1         |
 | Unknown option                       | `error: unknown option '--forse'`                                                                               | 2         |
@@ -433,6 +437,8 @@ Options:
                           from earlier Runs
   --no-push               don't push; HEAD must already be on GitHub (default: push)
   --no-upload             don't upload the Run and logs when logged in
+  --no-cloud              run even when lapdog.yml sets cloud: true and you are
+                          signed out
   -j, --jobs <N>          run up to N Checks at once (default: the jobs value in
                           lapdog.yml, or all Checks at once)
   --lock <path>           take this lock file so only one Run happens at a time;
@@ -474,7 +480,7 @@ Run `lapdog-ci screens` on a pushed PR branch to compare committed revisions and
 
 When signed in, Lapdog also uploads the report and screenshots to your personal workspace and links the interactive comparison in the comment. Only you can open that view. Screenshots expire after 30 days. Images over 10 MB are skipped for cloud upload. Cloud upload failures leave GitHub publishing enabled.
 
-Use `--no-upload` to publish only to GitHub. Use `--dry-run` to write a local report offline without fetching or publishing; it compares with the local default branch tracking ref (such as `origin/main`) unless `--base <ref>` is given.
+Use `--no-upload` to publish only to GitHub. Use `--no-cloud` to bypass `cloud: true` when signed out. Use `--dry-run` to write a local report offline without fetching or publishing; it compares with the local default branch tracking ref (such as `origin/main`) unless `--base <ref>` is given.
 
 ---
 

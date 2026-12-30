@@ -9,9 +9,10 @@ import { type Options, run } from "./run.js";
 
 function runError(error: unknown) {
 	const spawn = error as NodeJS.ErrnoException;
-	return spawn?.code === "ENOENT" && spawn.path === "gh"
-		? "error: install the GitHub CLI (gh) to use --status"
-		: `error: ${errorMessage(error)}`;
+	if (spawn?.code === "ENOENT" && spawn.path === "gh")
+		return "error: install the GitHub CLI (gh) to use --status";
+	const message = errorMessage(error);
+	return message.startsWith("error: ") ? message : `error: ${message}`;
 }
 
 export function configureRun(command: Command) {
@@ -20,6 +21,10 @@ export function configureRun(command: Command) {
 		.option("--commit <ref>", "commit to run at (default: HEAD)")
 		.option("--force", "run again and compare with the previous result")
 		.option("--no-upload", "skip uploading the record and log when logged in")
+		.option(
+			"--no-cloud",
+			"run even when lapdog.yml sets cloud: true and you are signed out",
+		)
 		.description("Record or reuse a command result at a commit")
 		.usage("[options] [-- <argv...>]")
 		.option("--name <name>", "name for the record and status")
@@ -35,9 +40,10 @@ export function configureRun(command: Command) {
 		.action(
 			(
 				argv: string[],
-				options: Omit<Options, "noUpload"> & {
+				options: Omit<Options, "noUpload" | "noCloud"> & {
 					name?: string;
 					upload: boolean;
+					cloud: boolean;
 				},
 			) =>
 				invoke(
@@ -50,6 +56,7 @@ export function configureRun(command: Command) {
 						const result = await run(await runPorts(ports), name, argv, {
 							...options,
 							noUpload: !options.upload,
+							noCloud: !options.cloud,
 						});
 						return result.exitCode ?? 124;
 					},
