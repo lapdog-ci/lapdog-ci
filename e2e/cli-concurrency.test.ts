@@ -106,7 +106,7 @@ describe("lapdog CLI contract: jobs and locking", () => {
 		result = runChecks(typo);
 		expect(result.status).toBe(1);
 		expect(result.stderr.trim()).toBe(
-			'error: lapdog.yml is invalid\nunknown field "jobss"; remove it, or use timeout, jobs, cloud_ci_branches, or checks',
+			'error: lapdog.yml is invalid\nunknown field "jobss"; remove it, or use timeout, jobs, cloud, cloud_ci_branches, or checks',
 		);
 	});
 

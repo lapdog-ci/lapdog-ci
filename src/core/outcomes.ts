@@ -82,8 +82,9 @@ export function outcomeLabel(
 }
 
 /**
- * Picks one finished result per Check name: the tree earliest in `trees`,
- * then the newest Run (`createdAt`), breaking ties by `rowid`.
+ * Picks the latest result per Check name: the tree earliest in `trees`, then
+ * the newest Run (`createdAt`), breaking ties by `rowid`. Unfinished results
+ * count, so the planner runs those Checks again instead of reusing an older pass.
  */
 export function pickLatestChecksByTrees<
 	R extends {
@@ -101,7 +102,7 @@ export function pickLatestChecksByTrees<
 	}
 	const best = new Map<string, { rank: number; row: R }>();
 	for (const row of rows) {
-		if (!(row.tree && checkCompleted(row.outcome))) continue;
+		if (!row.tree) continue;
 		const rank = treeRank.get(row.tree);
 		if (rank === undefined) continue;
 		const current = best.get(row.name);

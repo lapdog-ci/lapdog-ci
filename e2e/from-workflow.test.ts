@@ -335,7 +335,6 @@ describe("lapdog-ci checks --from-workflow (fake act)", () => {
 		expect(run("--force").status).toBe(1);
 		await installFakeAct(fx.binDir, pass);
 		const retry = run();
-		expect(retry.stderr).toContain("latest result is error");
 		expect(retry.stdout).not.toContain("reused");
 		expect(retry.status).toBe(0);
 	});

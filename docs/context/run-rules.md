@@ -12,9 +12,9 @@ The [Check states](check-states.md) page lists every state a Check passes throug
 The Runner applies these rules in order and keeps Checks in `lapdog.yml` list order.
 
 1. Select all Checks by default. With `--only`, select the named Checks and their transitive dependencies.
-2. List the last 50 commits with their Git tree hashes (`git log --topo-order -n 50 --format='%H %T' HEAD`) and ask the Store in one query for the latest finished result of each Check on those trees, taking the tree earliest in the list and then the newest Run. Never look past a failure for an older pass.
+2. List the last 50 commits with their Git tree hashes (`git log --topo-order -n 50 --format='%H %T' HEAD`) and ask the Store in one query for the latest result of each Check on those trees, taking the tree earliest in the list and then the newest Run. Never look past a failure or an error for an older pass.
 3. Unless `--force` is set:
-   - On the same commit, reuse the latest finished result, failures included. A blocked result is eligible only if all the dependencies it names still have failed, timed-out, or blocked results on this commit. Missing, pending, interrupted, and error results run again.
+   - On the same commit, reuse the latest result if it finished, failures included. A blocked result is eligible only if all the dependencies it names still have failed, timed-out, or blocked results on this commit. Missing, pending, interrupted, and error results run again.
    - On a new commit, only passes carry over. If the tree hash matches `HEAD`, reuse the pass directly (`same tree`). Otherwise, reuse the pass if the Check has `run_if_changed`, no file differing between that tree and `HEAD` matches its globs (last matching glob wins; leading `!` excludes; dotfiles match), and the Check's entry in `lapdog.yml` and those of its transitive dependencies are unchanged. A Check without `run_if_changed` watches every file, so any tree change runs it.
 4. Restore every transitive dependency of a Check that will run. Dependencies override reuse because the current worktree may need their output.
 5. Reconsider blocked results on `HEAD` when a named dependency is scheduled. Add eligible Checks and their dependencies until the run set stops growing.

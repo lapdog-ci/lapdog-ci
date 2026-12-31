@@ -460,10 +460,21 @@ describe("CLIStore", () => {
 					name: "same-tree",
 					outcome: { status: "failed", durationMs: 100, exitCode: 1 },
 				},
+				{
+					name: "cloud-error",
+					outcome: { status: "passed", durationMs: 100 },
+				},
 			],
 			logs: [],
 		});
 		cloud.latestChecksByTrees.mockResolvedValue([
+			{
+				name: "cloud-error",
+				sha,
+				tree: tree0,
+				outcome: { status: "error", durationMs: 0, reason: "boom" },
+				uploader: "sam",
+			},
 			{
 				name: "local-closer",
 				sha: baseSha,
@@ -489,6 +500,10 @@ describe("CLIStore", () => {
 		const results = await store.latestChecksByTrees([tree0, tree1]);
 		expect(results).toEqual([
 			expect.objectContaining({
+				name: "cloud-error",
+				outcome: { status: "error", durationMs: 0, reason: "boom" },
+			}),
+			expect.objectContaining({
 				name: "cloud-only",
 				tree: tree1,
 				uploader: "sam",
@@ -505,6 +520,6 @@ describe("CLIStore", () => {
 				uploader: "sam",
 			}),
 		]);
-		expect(results[2]?.localOnly).toBeUndefined();
+		expect(results[3]?.localOnly).toBeUndefined();
 	});
 });

@@ -8,6 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
+import type { CheckOutcome } from "../core/outcomes.js";
 import type { RunRecord } from "../core/records.js";
 import { openDatabase } from "./local-db/open.js";
 import {
@@ -342,7 +343,37 @@ test("a later write wins when two runs share a millisecond", async () => {
 	await store.close();
 });
 
-test("latestChecksByTrees uses the tree index, picks earliest tree, and skips unfinished results", async () => {
+test("latestChecksByTrees returns an error newer than a pass on the same tree", async () => {
+	const store = new LocalStore({ gitDir: folder() });
+	const tree = "1".repeat(40);
+	const write = (outcome: CheckOutcome) =>
+		store.writeChecks({
+			sha: sha1,
+			tree,
+			checks: [{ name: "lint", outcome }],
+			logs: [],
+		});
+	const pass: CheckOutcome = { status: "passed", durationMs: 500 };
+
+	await write(pass);
+	const error: CheckOutcome = {
+		status: "error",
+		durationMs: 0,
+		reason: "boom",
+	};
+	await write(error);
+	expect(await store.latestChecksByTrees([tree])).toEqual([
+		expect.objectContaining({ name: "lint", outcome: error }),
+	]);
+
+	await write(pass);
+	expect(await store.latestChecksByTrees([tree])).toEqual([
+		expect.objectContaining({ name: "lint", outcome: pass }),
+	]);
+	await store.close();
+});
+
+test("latestChecksByTrees uses the tree index, picks earliest tree, and keeps unfinished results", async () => {
 	const gitDir = folder();
 	const store = new LocalStore({ gitDir });
 	const tree1 = "1".repeat(40);
@@ -383,9 +414,9 @@ test("latestChecksByTrees uses the tree index, picks earliest tree, and skips un
 		}),
 		expect.objectContaining({
 			name: "lint",
-			sha: sha1,
-			tree: tree1,
-			outcome: { status: "passed", durationMs: 500 },
+			sha: sha2,
+			tree: tree2,
+			outcome: { status: "error", durationMs: 0, reason: "boom" },
 		}),
 	]);
 
