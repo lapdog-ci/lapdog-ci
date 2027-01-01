@@ -47,10 +47,10 @@ describe("lapdog CLI contract: status posting and git env", () => {
 			`-f state=success -f context=lapdog -f description=all 3 Checks passed -f target_url=${commitUrl}`,
 		);
 		expect(traceText).toContain(
-			"-f state=pending -f context=lapdog/one -f description=running… -f target_url=https://lapdog.globalunderdog.com/status",
+			"-f state=pending -f context=lapdog/one -f description=running… -f target_url=https://lapdog.globalunderdog.com/status?utm_source=github&utm_medium=pr-status",
 		);
 		expect(traceText).toContain(
-			"-f state=pending -f context=lapdog/two -f description=running… -f target_url=https://lapdog.globalunderdog.com/status",
+			"-f state=pending -f context=lapdog/two -f description=running… -f target_url=https://lapdog.globalunderdog.com/status?utm_source=github&utm_medium=pr-status",
 		);
 		// No pending for the Check that is not about to run.
 		expect(traceText).not.toContain("lapdog/done");
@@ -67,7 +67,7 @@ describe("lapdog CLI contract: status posting and git env", () => {
 			traceText.indexOf("ran-two"),
 		);
 		expect(traceText).toContain(
-			"-f state=success -f context=lapdog/one -f description=passed in 1s -f target_url=https://lapdog.globalunderdog.com/status",
+			"-f state=success -f context=lapdog/one -f description=passed in 1s -f target_url=https://lapdog.globalunderdog.com/status?utm_source=github&utm_medium=pr-status",
 		);
 	});
 

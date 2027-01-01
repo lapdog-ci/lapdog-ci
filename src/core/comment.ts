@@ -161,7 +161,7 @@ export function renderEmojiComment(
 	}
 	const screensBlock = input.screens ? renderScreensSection(input.screens) : "";
 	const footer =
-		"<sub>Posted by [lapdog](https://lapdog.globalunderdog.com) from the Author's machine.</sub>";
+		"<sub>Posted by [lapdog](https://lapdog.globalunderdog.com/status?utm_source=github&utm_medium=pr-comment) from the Author's machine.</sub>";
 
 	const prefix = input.marker ? `${input.marker}\n` : "";
 	const fixedParts = [

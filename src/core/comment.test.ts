@@ -35,7 +35,7 @@ test("renders passing and failing checks with log tail and footer", () => {
 	expect(body).toContain("<code>lapdog/unit</code> log (42 chars)");
 	expect(body).toContain("FAIL src/parser.test.ts");
 	expect(body).toContain(
-		"<sub>Posted by [lapdog](https://lapdog.globalunderdog.com) from the Author's machine.</sub>",
+		"<sub>Posted by [lapdog](https://lapdog.globalunderdog.com/status?utm_source=github&utm_medium=pr-comment) from the Author's machine.</sub>",
 	);
 });
 
